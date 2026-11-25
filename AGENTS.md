@@ -15,8 +15,9 @@ what is technically complete.
 
 ## Rules
 
-- **Version:** stays **0.9.9.1** (`project(DaedalCAD VERSION …)` in `CMakeLists.txt`) until the
-  owner says otherwise. Do not bump it as part of a change.
+- **Version:** stays **0.9.9.2** (`project(DaedalCAD VERSION …)` in `CMakeLists.txt`) until the
+  owner says otherwise. Do not bump it as part of a change. When a new version branch is made, set
+  the version to match the branch name in the same step.
 - **Do not mention other CAD applications, aside from TinkerCAD**, anywhere: code, comments, docs,
   commit messages.
 - **Branches:** `main` is pinned at the last finished state; do not commit to it. Work happens on
