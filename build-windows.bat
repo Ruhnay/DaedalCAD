@@ -8,6 +8,7 @@ rem   build-windows.bat package       also make the release zip and installer
 rem   build-windows.bat run           start DaedalCAD when it is built
 rem   build-windows.bat reconfigure   start the CMake configuration over
 rem   build-windows.bat check         only report what is installed and what is missing
+rem   build-windows.bat debuglog      a build that writes the detailed log (for someone whose DaedalCAD will not start)
 setlocal
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1" %*
 set RESULT=%ERRORLEVEL%

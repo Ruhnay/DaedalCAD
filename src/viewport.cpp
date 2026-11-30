@@ -1,4 +1,8 @@
 #include "viewport.h"
+#include "startuplog.h"
+
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 
 #include <QSettings>
 
@@ -148,6 +152,9 @@ GLuint compileShader(QOpenGLFunctions_3_3_Core* gl, GLenum type, const char* sou
   GLint ok = 0;
   gl->glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
   if (!ok) {
+    char log[2048] = {};
+    gl->glGetShaderInfoLog(shader, sizeof(log) - 1, nullptr, log);
+    qWarning("A %s shader did not compile: %s", type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
     gl->glDeleteShader(shader);
     return 0;
   }
@@ -167,6 +174,9 @@ GLuint linkProgram(QOpenGLFunctions_3_3_Core* gl, const char* vert, const char* 
   GLint ok = 0;
   gl->glGetProgramiv(program, GL_LINK_STATUS, &ok);
   if (!ok) {
+    char log[2048] = {};
+    gl->glGetProgramInfoLog(program, sizeof(log) - 1, nullptr, log);
+    qWarning("A shader program did not link: %s", log);
     gl->glDeleteProgram(program);
     return 0;
   }
@@ -863,12 +873,32 @@ bool Viewport::compile() {
 }
 
 void Viewport::initializeGL() {
-  initializeOpenGLFunctions();
+  startuplog::note(QStringLiteral("Setting up OpenGL"));
+  const bool functions = initializeOpenGLFunctions();
+  {
+    const QSurfaceFormat format = context() ? context()->format() : QSurfaceFormat();
+    // Through the context's basic functions: they work even when the 3.3 ones above did not load.
+    QOpenGLFunctions* basic = context() ? context()->functions() : nullptr;
+    auto text = [basic](GLenum name) {
+      const auto* value = basic ? reinterpret_cast<const char*>(basic->glGetString(name)) : nullptr;
+      return value ? QString::fromLatin1(value) : QStringLiteral("?");
+    };
+    startuplog::note(QStringLiteral("OpenGL %1.%2 %3: %4 / %5 / %6, GLSL %7")
+                         .arg(format.majorVersion())
+                         .arg(format.minorVersion())
+                         .arg(format.profile() == QSurfaceFormat::CoreProfile ? QStringLiteral("core") : QStringLiteral("compatibility"))
+                         .arg(text(GL_VENDOR), text(GL_RENDERER), text(GL_VERSION), text(GL_SHADING_LANGUAGE_VERSION)));
+  }
+  if (!functions) {
+    // Drawing would crash: leave the view empty instead (the log says why).
+    startuplog::note(QStringLiteral("OpenGL 3.3 core functions are not available: the 3D view stays empty"));
+    return;
+  }
   glReady = true;
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LESS);
   glDisable(GL_CULL_FACE);
-  compile();
+  if (!compile()) startuplog::note(QStringLiteral("The view's shaders did not compile (see the Qt warnings above)"));
   glGenVertexArrays(1, &gridVao);
   glGenBuffers(1, &gridVbo);
   rebuildGrid();
@@ -884,6 +914,7 @@ void Viewport::initializeGL() {
 }
 
 void Viewport::resizeGL(int w, int h) {
+  if (!glReady) return;
   glViewport(0, 0, std::max(w, 1), std::max(h, 1));
 }
 
@@ -2241,6 +2272,12 @@ QStringList Viewport::marqueeIds(const QRectF& rect, bool crossing) const {
 }
 
 void Viewport::paintGL() {
+  static bool firstFrame = true;
+  if (firstFrame) {
+    firstFrame = false;
+    startuplog::note(QStringLiteral("Drawing the first frame"));
+  }
+  if (!glReady) return;
   if (gridDirty) rebuildGrid();
   if (dirty) upload();
   // QPainter at the end of the previous frame leaves depth writes and the depth test off, and

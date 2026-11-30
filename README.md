@@ -108,3 +108,5 @@ DaedalCAD also stands on the work of a lot of people: the authors of [Manifold](
 What came out of all this is DaedalCAD. I simply like technology. I have a Bambu P2S at home, and I was missing a fairly complete package for doing cool things with it. Now that the app has turned out to be pretty useful to me, I've decided to share it, in the hope that it's useful to you too.
 
 It's a hobby project, so expect the odd bug. If you find one, have an idea, or made something cool with it, I'd love to hear about it on the [Discord](https://discord.gg/Z8mMTZK6B6).
+
+If DaedalCAD won't start or crashes, the log helps a lot: `%LOCALAPPDATA%\DaedalCAD\logs\DaedalCAD.log` on Windows (About → Open log folder when it does start), plus any `crash-*.dmp` or `hang-*.dmp` file next to it.

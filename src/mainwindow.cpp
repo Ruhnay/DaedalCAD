@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "appdirs.h"
 #include "updater.h"
+#include "startuplog.h"
 #include "splashoverlay.h"
 
 #include "drawing.h"
@@ -1753,7 +1754,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       "QTabBar::tab:selected { background: #252c36; color: #ece6da; border-top: 2px solid #e87400; }"
       "QTabBar::tab:hover:!selected { background: #222833; color: #ece6da; }"
       "QTabBar::tab:disabled { color: #626b77; }"
-      "QListWidget { cursor: arrow; }"
       "QListWidget::item { padding: 4px 2px; }"
       "QDockWidget { titlebar-close-icon: none; }"
       "QDockWidget::title { background: #1b2028; padding: 6px; }"
@@ -1867,6 +1867,7 @@ void MainWindow::bindSpin(QDoubleSpinBox* box, const std::function<void(double)>
 void MainWindow::buildUi() {
   auto* host = new QWidget(this);
   host->setObjectName("viewHost");
+  startuplog::note(QStringLiteral("Main window: the 3D view"));
   view = new Viewport(host);
   setCentralWidget(host);
   host->installEventFilter(this);
@@ -3224,6 +3225,7 @@ void MainWindow::buildUi() {
   split->addWidget(scroll);
   split->setStretchFactor(0, 1);
   split->setStretchFactor(1, 0);
+  startuplog::note(QStringLiteral("Main window: the model tree"));
   auto* left = new QDockWidget("Model Tree", this);
   left->setObjectName("modelDock");
   left->setWidget(split);
@@ -3529,6 +3531,7 @@ void MainWindow::buildUi() {
   libraryHint->setStyleSheet(QStringLiteral("padding: 10px 12px 8px 12px;"));
   rightLayout->addWidget(libraryHint);
   rightLayout->addWidget(tabs, 1);
+  startuplog::note(QStringLiteral("Main window: the library"));
   auto* right = new QDockWidget("Library", this);
   right->setObjectName("libraryDock");
   right->setWidget(rightWrap);
@@ -4293,6 +4296,7 @@ void MainWindow::buildUi() {
                                       .arg(pendingEdges.size()));
   });
 
+  startuplog::note(QStringLiteral("Main window: menus"));
   auto* file = menuBar()->addMenu("File");
   file->addAction("New", QKeySequence::New, this, [this] {
     if (!doc.nodes.empty() &&
@@ -4369,8 +4373,16 @@ void MainWindow::buildUi() {
     layout->addWidget(version);
     auto* aboutButtons = new QHBoxLayout();
     auto* updates = new QPushButton(QStringLiteral("Check for updates…"), &about);
+    auto* logs = new QPushButton(QStringLiteral("Open log folder"), &about);
+    logs->setToolTip(QStringLiteral("DaedalCAD.log says what happened while DaedalCAD started, and any crash report is "
+                                    "saved next to it. Send these when you report a problem."));
+    connect(logs, &QPushButton::clicked, &about, [] {
+      QDir().mkpath(startuplog::folder());
+      QDesktopServices::openUrl(QUrl::fromLocalFile(startuplog::folder()));
+    });
     auto* close = new QPushButton(QStringLiteral("Close"), &about);
     aboutButtons->addWidget(updates);
+    aboutButtons->addWidget(logs);
     aboutButtons->addStretch(1);
     aboutButtons->addWidget(close);
     layout->addLayout(aboutButtons);
@@ -4384,6 +4396,7 @@ void MainWindow::buildUi() {
 
   // Keyboard shortcuts: the toolbar and menus, plus these commands of their own. Every key can be
   // changed in Settings > Keyboard.
+  startuplog::note(QStringLiteral("Main window: keyboard shortcuts"));
   buildCommands();
   // The projection is remembered from one run to the next.
   view->setOrthographic(QSettings().value(QStringLiteral("view/orthographic"), false).toBool());
@@ -6006,7 +6019,10 @@ void MainWindow::showHelp() {
        "<b>Updates:</b> a few seconds after start-up DaedalCAD looks for a newer version (File → Check for updates does it right "
        "away) in DaedalCAD's releases on GitHub. An installed copy downloads the new installer, checks it, offers to save your "
        "project, closes, installs and starts again. A portable copy opens the release page instead. Skip this version keeps it "
-       "quiet until the next one."},
+       "quiet until the next one.<br><br>"
+       "<b>When something goes wrong:</b> DaedalCAD writes what happens while it starts to <b>DaedalCAD.log</b> (About → Open log "
+       "folder; on Windows it is %LOCALAPPDATA%\\DaedalCAD\\logs). If it crashes it saves a crash report next to it and says so. "
+       "Send those along when you report a problem. Starting DaedalCAD with <b>--debug-log</b> makes the log much more detailed."},
       {"generators", "Generators",
        "The <b>Generators</b> tab in the library makes parts from a few settings: a box with a lid that fits, Gridfinity bins and "
        "baseplates, a screw jar, an electronics enclosure, a battery holder, bolts and nuts, standoffs for circuit boards, gears, "
@@ -9916,6 +9932,7 @@ void MainWindow::showEvent(QShowEvent* event) {
     recentOffered = true;
     // The start-up questions wait until the splash has faded, so nothing pops up over it.
     auto afterSplash = [this] {
+      startuplog::startupFinished();
       offerDataMove();
       // Recent projects are in File > Recent (and File > Recent projects…); nothing pops up.
       // Look for update requests and new versions a moment later, once the window is settled.

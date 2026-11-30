@@ -7,6 +7,9 @@
 #   .\setup-windows.ps1 -Run         start DaedalCAD when it is built
 #   .\setup-windows.ps1 -Reconfigure start the CMake configuration over (keeps the downloaded Manifold)
 #   .\setup-windows.ps1 -CheckOnly   only report what is installed and what is missing
+#   .\setup-windows.ps1 -DebugLog    a build that writes the detailed log (DaedalCAD.log) by default,
+#                                    to hand to someone whose DaedalCAD will not start; run without it
+#                                    again for a normal build
 #
 # Run it again whenever the source changes: what is already installed is skipped, so it only
 # builds. It needs an internet connection the first time. Only the Visual Studio Build Tools step
@@ -23,10 +26,11 @@ param(
   [switch]$Run,
   [switch]$Reconfigure,
   [switch]$CheckOnly,
+  [switch]$DebugLog,
   [string]$QtVersion = "6.8.3",
   [string]$QtRoot = (Join-Path $env:USERPROFILE "Qt"),
   [string]$VcpkgRoot = "C:\vcpkg",
-  # Words instead of switches, for build-windows.bat: step, package, run, reconfigure, check.
+  # Words instead of switches, for build-windows.bat: step, package, run, reconfigure, check, debuglog.
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$Words
 )
 
@@ -39,6 +43,7 @@ foreach ($word in @($Words)) {
     '^(-)?run$' { $Run = $true }
     '^(-)?reconfigure$' { $Reconfigure = $true }
     '^(-)?check(only)?$' { $CheckOnly = $true }
+    '^(-)?debuglog$' { $DebugLog = $true }
     default { if ($word) { Write-Host "Unknown option: $word" -ForegroundColor Yellow } }
   }
 }
@@ -296,10 +301,19 @@ if ($Reconfigure -and (Test-Path $cache)) {
 if (-not (Test-Path $cache)) {
   $arguments = @("-S", $root, "-B", $build, "-G", $generator, "-A", "x64") + $toolset + @("-DCMAKE_PREFIX_PATH=$qtDir")
   if ($WithStep) { $arguments += "-DDAEDALCAD_WITH_OCCT=ON" }
+  if ($DebugLog) { $arguments += "-DDAEDALCAD_DEBUG_LOG=ON" }
   & $cmake.Path @arguments
   if ($LASTEXITCODE -ne 0) { Fail "CMake could not configure the project (see above)." }
 } else {
   Good "Already configured (the build configures again by itself when CMakeLists.txt changes)."
+}
+# The detailed log is on only for a build asked for with -DebugLog; the next normal build turns it off.
+$cachedDebugLog = Select-String -Path $cache -Pattern '^DAEDALCAD_DEBUG_LOG:BOOL=ON' -Quiet
+if ([bool]$DebugLog -ne [bool]$cachedDebugLog) {
+  $value = if ($DebugLog) { "ON" } else { "OFF" }
+  & $cmake.Path -S $root -B $build "-DDAEDALCAD_DEBUG_LOG=$value" | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail "CMake could not switch the detailed log $value (see above)." }
+  if ($DebugLog) { Note "Detailed log on: this build writes everything to DaedalCAD.log. Run without debuglog for a normal build." }
 }
 
 # --- 7. Build -------------------------------------------------------------------------------------
@@ -327,4 +341,7 @@ Write-Host ""
 Write-Host "Built $exe in $minutes min." -ForegroundColor Green
 if ($useOcct) { Write-Host "With OpenCASCADE: exact STEP export and STEP import." -ForegroundColor Green }
 else { Write-Host "Without OpenCASCADE (STEP export is faceted). Run with -WithStep to add it." }
+if ($DebugLog) {
+  Write-Host "Detailed log build. Keep $(Join-Path (Split-Path $exe) 'DaedalCAD.pdb') with it: crash dumps from this build need it." -ForegroundColor Yellow
+}
 if ($Run) { Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) }

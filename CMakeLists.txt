@@ -71,6 +71,7 @@ set(DAEDALCAD_QUIET_DEPENDENCIES OFF)
 
 add_executable(DaedalCAD
   src/main.cpp
+  src/startuplog.cpp
   src/appdirs.cpp
   src/updater.cpp
   src/splashoverlay.cpp
@@ -223,9 +224,24 @@ if(WIN32)
   target_sources(DaedalCAD PRIVATE "${CMAKE_BINARY_DIR}/version.rc")
 endif()
 
+# The log (startuplog.h) in detailed mode by default: for a build to send to someone whose
+# DaedalCAD will not start. Any build gives the same with --debug-log.
+option(DAEDALCAD_DEBUG_LOG "Write the detailed log by default" OFF)
+if(DAEDALCAD_DEBUG_LOG)
+  target_compile_definitions(DaedalCAD PRIVATE DAEDALCAD_DEBUG_LOG)
+endif()
+if(WIN32)
+  # Crash and hang dumps (startuplog.cpp).
+  target_link_libraries(DaedalCAD PRIVATE dbghelp)
+endif()
+
 if(MSVC)
   target_compile_options(DaedalCAD PRIVATE /W3 /bigobj /EHsc)
   set_property(TARGET DaedalCAD PROPERTY WIN32_EXECUTABLE TRUE)
+  # DaedalCAD.pdb next to the exe, also for Release: keep it with the build you hand out, so a crash
+  # dump from it shows where it stopped. The release zip leaves it out (package.ps1).
+  target_compile_options(DaedalCAD PRIVATE $<$<CONFIG:Release>:/Zi>)
+  target_link_options(DaedalCAD PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 else()
   target_compile_options(DaedalCAD PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
