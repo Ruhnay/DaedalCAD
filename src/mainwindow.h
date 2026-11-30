@@ -278,8 +278,12 @@ class MainWindow : public QMainWindow {
   QWidget* activePartBar = nullptr;
   QLabel* activePartLabel = nullptr;
   void setAssemblyMode(bool on);
-  // Works in that part (empty: in everything again).
-  void workInPart(const QString& partId);
+  // Works in that part (empty: in everything again). rebuildList false: the list keeps its rows and
+  // only their colours change (a click in the list is still going on).
+  void workInPart(const QString& partId, bool rebuildList = true);
+  // Greys out the rows that are locked and marks the part being worked on.
+  void styleTreeRows();
+  void updateActivePartBar();
   void createPartFromSelection();
   void showTreeMenu(const QPoint& pos);
   // A drop in the assembly list: the dragged rows go into the part they were dropped on (a part

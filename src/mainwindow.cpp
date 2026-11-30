@@ -2067,15 +2067,24 @@ void MainWindow::buildUi() {
     if (loading) return;
     selection.clear();
     for (QTreeWidgetItem* item : tree->selectedItems()) {
-      // A part's row selects everything in it.
-      const QString partId = item->data(0, Qt::UserRole + 1).toString();
-      if (!partId.isEmpty()) {
-        for (const Node* node : doc.children(QString()))
-          if (node->part == partId && !selection.contains(node->id)) selection << node->id;
-        continue;
-      }
       const QString id = item->data(0, Qt::UserRole).toString();
       if (!id.isEmpty() && !selection.contains(id)) selection << id;
+    }
+    // Assembly: picking a part in the list (or something in it) is working in that part.
+    if (QTreeWidgetItem* current = tree->currentItem(); assemblyMode && current && current->isSelected()) {
+      const QString partId = current->data(0, Qt::UserRole + 1).toString();
+      const QString id = current->data(0, Qt::UserRole).toString();
+      if (!partId.isEmpty() || !id.isEmpty()) {
+        const QString target = partId.isEmpty() ? doc.partOf(id) : partId;
+        if (target != activePart) {
+          workInPart(target, false);
+          // Rows left selected in other parts are locked now.
+          loading = true;
+          for (QTreeWidgetItem* item : tree->selectedItems())
+            if (isLocked(item->data(0, Qt::UserRole).toString())) item->setSelected(false);
+          loading = false;
+        }
+      }
     }
     selection = withoutLocked(selection);
     for (int i = 0; i < 3; ++i) {
@@ -2089,11 +2098,6 @@ void MainWindow::buildUi() {
   });
   connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
     if (!item || loading) return;
-    // A part's row: work in it (again: stop).
-    if (const QString partId = item->data(0, Qt::UserRole + 1).toString(); !partId.isEmpty()) {
-      QTimer::singleShot(0, this, [this, partId] { workInPart(activePart == partId ? QString() : partId); });
-      return;
-    }
     const QString id = item->data(0, Qt::UserRole).toString();
     if (id.isEmpty()) return;
     if (const Node* node = doc.find(id); node && node->sculpt) {
@@ -4401,6 +4405,13 @@ void MainWindow::refreshTree() {
     activePart.clear();
     if (view) view->setGhostsPickable(false);
   }
+  // An assembly always has a part to work in: the first one holds what is on the bed.
+  if (assemblyMode && doc.parts.empty()) {
+    activePart = doc.addPart();
+    for (Node& node : doc.nodes)
+      if (node.parentId.isEmpty()) node.part = activePart;
+  }
+  updateActivePartBar();
   // Objects that newly arrived on the bed while working in a part go into it.
   if (assemblyMode && !activePart.isEmpty()) {
     for (Node& node : doc.nodes)
@@ -4418,12 +4429,7 @@ void MainWindow::refreshTree() {
       if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
       item->setText(0, label);
       item->setData(0, Qt::UserRole, node->id);
-      if (isLocked(node->id)) {
-        item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
-        item->setForeground(0, lockedText);
-      } else {
-        item->setSelected(selection.contains(node->id));
-      }
+      item->setSelected(selection.contains(node->id));
       // A merged part's own parts stay out of sight until it is unmerged.
       if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
     }
@@ -4439,18 +4445,13 @@ void MainWindow::refreshTree() {
       int count = 0;
       for (const Node* node : doc.children(QString())) count += node->part == part.id ? 1 : 0;
       row->setText(0, part.name);
-      row->setToolTip(0, QStringLiteral("%1 object%2. Double-click to work in it; drag objects onto it to add them; F2 renames it.")
+      row->setToolTip(0, QStringLiteral("%1 object%2. Click it to work in it; drag objects onto it to add them; F2 renames it.")
                              .arg(count)
                              .arg(count == 1 ? QString() : QStringLiteral("s")));
       row->setData(0, Qt::UserRole + 1, part.id);
       row->setFont(0, partFont);
       row->setIcon(0, toolIcon(QStringLiteral("Group")));
       row->setFlags(row->flags() | Qt::ItemIsEditable | Qt::ItemIsDropEnabled);
-      if (part.id == activePart) row->setForeground(0, QColor(QStringLiteral("#ffb15a")));
-      else if (!activePart.isEmpty()) {
-        row->setFlags(row->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
-        row->setForeground(0, lockedText);
-      }
       for (const Node* node : doc.children(QString())) {
         if (node->part != part.id) continue;
         auto* item = new QTreeWidgetItem(row);
@@ -4459,18 +4460,14 @@ void MainWindow::refreshTree() {
         if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
         item->setText(0, label);
         item->setData(0, Qt::UserRole, node->id);
-        if (isLocked(node->id)) {
-          item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
-          item->setForeground(0, lockedText);
-        } else {
-          item->setSelected(selection.contains(node->id));
-        }
+        item->setSelected(selection.contains(node->id));
         if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
       }
       if (count == 0) {
         auto* empty = new QTreeWidgetItem(row);
         empty->setText(0, QStringLiteral("(empty: new shapes go here while you work in it)"));
         empty->setFlags(Qt::ItemIsEnabled);
+        empty->setData(0, Qt::UserRole + 3, true);  // always grey
         empty->setForeground(0, lockedText);
       }
     }
@@ -4478,10 +4475,10 @@ void MainWindow::refreshTree() {
     for (const Node* node : doc.children(QString())) loose = loose || !doc.findPart(node->part);
     if (loose) {
       auto* header = new QTreeWidgetItem(tree);
-      header->setText(0, doc.parts.empty() ? QStringLiteral("Not in a part yet: select objects, right-click, Create part")
-                                           : QStringLiteral("Not in a part"));
+      header->setText(0, QStringLiteral("Not in a part"));
       header->setFlags(Qt::ItemIsEnabled | Qt::ItemIsDropEnabled);
       header->setData(0, Qt::UserRole + 2, true);  // dropping here takes objects out of their part
+      header->setData(0, Qt::UserRole + 3, true);
       header->setForeground(0, lockedText);
       for (const Node* node : doc.children(QString())) {
         if (doc.findPart(node->part)) continue;
@@ -4491,18 +4488,39 @@ void MainWindow::refreshTree() {
         if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
         item->setText(0, label);
         item->setData(0, Qt::UserRole, node->id);
-        if (isLocked(node->id)) {
-          item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
-          item->setForeground(0, lockedText);
-        } else {
-          item->setSelected(selection.contains(node->id));
-        }
+        item->setSelected(selection.contains(node->id));
         if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
       }
     }
   }
   tree->expandAll();
+  styleTreeRows();
   loading = false;
+}
+
+void MainWindow::styleTreeRows() {
+  const QColor lockedText(QStringLiteral("#626b77"));
+  const QColor activeText(QStringLiteral("#ffb15a"));
+  std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* item) {
+    const QString partId = item->data(0, Qt::UserRole + 1).toString();
+    const QString id = item->data(0, Qt::UserRole).toString();
+    if (item->data(0, Qt::UserRole + 3).toBool()) item->setForeground(0, lockedText);
+    else if (!partId.isEmpty() && partId == activePart) item->setForeground(0, activeText);
+    else if ((!partId.isEmpty() && !activePart.isEmpty()) || isLocked(id)) item->setForeground(0, lockedText);
+    else item->setData(0, Qt::ForegroundRole, QVariant());
+    for (int i = 0; i < item->childCount(); ++i) walk(item->child(i));
+  };
+  const bool wasLoading = loading;
+  loading = true;  // colour changes are not renames
+  for (int i = 0; i < tree->topLevelItemCount(); ++i) walk(tree->topLevelItem(i));
+  loading = wasLoading;
+}
+
+void MainWindow::updateActivePartBar() {
+  if (!activePartBar) return;
+  const PartDef* part = assemblyMode ? doc.findPart(activePart) : nullptr;
+  activePartBar->setVisible(part != nullptr);
+  if (part) activePartLabel->setText(QStringLiteral("Working in <b>%1</b>").arg(part->name.toHtmlEscaped()));
 }
 
 void MainWindow::rememberTopIds() {
@@ -4544,22 +4562,20 @@ void MainWindow::setAssemblyMode(bool on) {
   refreshTree();
   refreshScene();
   if (on)
-    status(doc.parts.empty() ? QStringLiteral("Assembly: select the objects that make one part, right-click them in the list and pick Create part.")
-                             : QStringLiteral("Assembly: double-click a part to work in it. The others turn see-through and locked."));
+    status(QStringLiteral("Assembly: click a part in the list to work in it; the others turn see-through and locked. Right-click "
+                          "objects in the list to make a new part of them."));
   else
     status(QStringLiteral("Model Tree: everything as it is built, groups as groups."));
 }
 
-void MainWindow::workInPart(const QString& partId) {
+void MainWindow::workInPart(const QString& partId, bool rebuildList) {
   const PartDef* part = doc.findPart(partId);
   activePart = part ? part->id : QString();
-  if (activePartBar) {
-    activePartBar->setVisible(part != nullptr);
-    if (part) activePartLabel->setText(QStringLiteral("Working in <b>%1</b>").arg(part->name.toHtmlEscaped()));
-  }
+  updateActivePartBar();
   selection = withoutLocked(selection);
   rememberTopIds();
-  refreshTree();
+  if (rebuildList) refreshTree();
+  else styleTreeRows();
   loadInspector();
   refreshScene();
   syncActions();
@@ -4582,9 +4598,9 @@ void MainWindow::createPartFromSelection() {
     undoStack.pop_back();
     return;
   }
-  refreshTree();
+  workInPart(partId);
   const PartDef* part = doc.findPart(partId);
-  status(QStringLiteral("Made %1. Double-click it to work in it; press F2 on it to rename it.").arg(part ? part->name : QString()));
+  status(QStringLiteral("Made %1 and working in it. Press F2 on it in the list to rename it.").arg(part ? part->name : QString()));
 }
 
 void MainWindow::showTreeMenu(const QPoint& pos) {
@@ -5704,11 +5720,12 @@ void MainWindow::showHelp() {
        "such as a box, its lid and a hinge pin.<br><br>"
        "To make a part, select the objects that belong to it (in the list or in the view), right-click them in the list and "
        "pick <b>Create part from selection</b>. Drag objects onto a part to add them to it, or drag one part onto another to put "
-       "them together. F2 renames a part.<br><br>"
-       "Double-click a part to <b>work in it</b>: the other parts turn see-through and locked, so clicks and selection boxes go "
+       "them together. F2 renames a part. An assembly starts with <b>Part 1</b>, holding everything on the bed.<br><br>"
+       "Click a part in the list to <b>work in it</b> (clicking an object in the list works in its part). The other parts turn "
+       "see-through and locked, so clicks and selection boxes in the view go "
        "straight through them. New shapes you place go into the part you are working in. You can still measure to the other "
        "parts, stand things on them and line up with them: in <b>Align</b>, click a see-through part and the selection lines up "
-       "with it while it stays where it is. Press <b>Done</b> (or double-click the part again) to reach everything again.<br><br>"
+       "with it while it stays where it is. Press <b>Done</b> to reach everything again.<br><br>"
        "Parts only change how the list is shown and what you can reach. Groups stay groups, holes cut as they always did and "
        "exports are unchanged; switching back to Model Tree shows everything exactly as it is. The parts are saved with the "
        "project."},

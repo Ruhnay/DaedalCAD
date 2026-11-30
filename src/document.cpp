@@ -126,13 +126,7 @@ const PartDef* Document::findPart(const QString& id) const {
   return nullptr;
 }
 
-QString Document::createPart(const QStringList& ids, const QString& name) {
-  QStringList tops;
-  for (const QString& id : ids) {
-    const QString top = topLevelOf(id);
-    if (!top.isEmpty() && !tops.contains(top)) tops << top;
-  }
-  if (tops.isEmpty()) return {};
+QString Document::addPart(const QString& name) {
   PartDef part;
   part.id = newId();
   part.name = name;
@@ -149,8 +143,19 @@ QString Document::createPart(const QStringList& ids, const QString& name) {
     }
   }
   parts.push_back(part);
-  assignToPart(tops, part.id);
   return part.id;
+}
+
+QString Document::createPart(const QStringList& ids, const QString& name) {
+  QStringList tops;
+  for (const QString& id : ids) {
+    const QString top = topLevelOf(id);
+    if (!top.isEmpty() && !tops.contains(top)) tops << top;
+  }
+  if (tops.isEmpty()) return {};
+  const QString partId = addPart(name);
+  assignToPart(tops, partId);
+  return partId;
 }
 
 void Document::assignToPart(const QStringList& ids, const QString& partId) {

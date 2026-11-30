@@ -53,6 +53,8 @@ int main(int argc, char** argv) {
   expect(!doc.findPart(p1) && doc.partOf(a).isEmpty() && doc.find(a), "removing a part keeps its objects");
   const QString p3 = doc.createPart(QStringList{d});
   expect(doc.findPart(p3) && doc.findPart(p3)->name == QStringLiteral("Part 1"), "the next new part takes the free name Part 1");
+  const QString empty = doc.addPart();
+  expect(doc.findPart(empty) && doc.findPart(empty)->name == QStringLiteral("Part 3"), "an empty part can be added (Assembly starts with one)");
   doc.assignToPart(QStringList{d}, QString());
   expect(doc.partOf(d).isEmpty(), "an object can be taken out of its part");
 

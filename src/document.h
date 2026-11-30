@@ -184,6 +184,8 @@ struct Document {
   QString partOf(const QString& id) const;
   PartDef* findPart(const QString& id);
   const PartDef* findPart(const QString& id) const;
+  // A new, empty part ("Part 1", "Part 2", …: the first free number unless named). Returns its id.
+  QString addPart(const QString& name = QString());
   // A new part holding the objects on the bed that `ids` sit in (taken out of any part they were in).
   // Returns its id; empty when there is nothing to put in it.
   QString createPart(const QStringList& ids, const QString& name = QString());
