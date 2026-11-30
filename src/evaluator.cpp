@@ -7333,7 +7333,19 @@ bool localBounds(const Document& doc, const Node& node, double lo[3], double hi[
     const auto items = buildEditView(doc, QStringList{node.id}, &warning);
     for (const DrawItem& item : items)
       if (item.id == node.id) return meshBounds(meshOf(item.mesh), lo, hi);
-    return false;
+    // A group inside another group is not drawn on its own: its merged solid, in its own frame.
+    try {
+      const Parts parts = evalGroup(doc, node, false, &warning);
+      if (!parts.hasSolid || parts.solid.IsEmpty()) return false;
+      const manifold::Box box = parts.solid.BoundingBox();
+      for (int a = 0; a < 3; ++a) {
+        lo[a] = box.min[a];
+        hi[a] = box.max[a];
+      }
+      return true;
+    } catch (...) {
+      return false;
+    }
   }
   bool ok = true;
   const QMatrix4x4 local = worldOf(doc, node).inverted(&ok);

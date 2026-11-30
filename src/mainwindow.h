@@ -381,10 +381,13 @@ class MainWindow : public QMainWindow {
   class QSlider* sectionSlider = nullptr;
   QDoubleSpinBox* sectionSpin = nullptr;
   class QToolButton* sectionFlipButton = nullptr;
+  class QPushButton* sectionCutButton = nullptr;
   bool sectionOn = false;
   QVector3D sectionLo, sectionHi;
   void setSection(bool on);
   void updateSection(bool rescan);
+  // Cuts the selected part at the section plane, taking away the side the section view hides.
+  void cutAtSection();
   QProgressBar* busy = nullptr;
   QLabel* filletHint = nullptr;
   QLabel* filletCount = nullptr;
