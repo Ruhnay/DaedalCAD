@@ -46,7 +46,6 @@ Do not suggest or build these:
 - slicer features, print cost or time estimates beyond what exists
 - puzzle splits, cookie cutters or stamps, fidget toys, marble run pieces
 - tabletop gaming generators
-- assemblies or exploded views
 - sharing or workflow extras such as generator presets or "surprise me"
 - home or lighting generators
 
