@@ -4374,8 +4374,8 @@ void MainWindow::buildUi() {
     auto* aboutButtons = new QHBoxLayout();
     auto* updates = new QPushButton(QStringLiteral("Check for updates…"), &about);
     auto* logs = new QPushButton(QStringLiteral("Open log folder"), &about);
-    logs->setToolTip(QStringLiteral("DaedalCAD.log says what happened while DaedalCAD started, and any crash report is "
-                                    "saved next to it. Send these when you report a problem."));
+    logs->setToolTip(QStringLiteral("Crash reports, and DaedalCAD.log when DaedalCAD was started with --debug. Send these "
+                                    "when you report a problem."));
     connect(logs, &QPushButton::clicked, &about, [] {
       QDir().mkpath(startuplog::folder());
       QDesktopServices::openUrl(QUrl::fromLocalFile(startuplog::folder()));
@@ -6020,9 +6020,10 @@ void MainWindow::showHelp() {
        "away) in DaedalCAD's releases on GitHub. An installed copy downloads the new installer, checks it, offers to save your "
        "project, closes, installs and starts again. A portable copy opens the release page instead. Skip this version keeps it "
        "quiet until the next one.<br><br>"
-       "<b>When something goes wrong:</b> DaedalCAD writes what happens while it starts to <b>DaedalCAD.log</b> (About → Open log "
-       "folder; on Windows it is %LOCALAPPDATA%\\DaedalCAD\\logs). If it crashes it saves a crash report next to it and says so. "
-       "Send those along when you report a problem. Starting DaedalCAD with <b>--debug-log</b> makes the log much more detailed."},
+       "<b>When something goes wrong:</b> start DaedalCAD with <b>--debug</b> (add it after DaedalCAD.exe in a shortcut's Target, "
+       "or in a command prompt) and it writes everything that happens while it starts to <b>DaedalCAD.log</b>: About → Open "
+       "log folder, on Windows %LOCALAPPDATA%\\DaedalCAD\\logs. If DaedalCAD crashes it saves a crash report there and says so, "
+       "with or without --debug. Send those along when you report a problem."},
       {"generators", "Generators",
        "The <b>Generators</b> tab in the library makes parts from a few settings: a box with a lid that fits, Gridfinity bins and "
        "baseplates, a screw jar, an electronics enclosure, a battery holder, bolts and nuts, standoffs for circuit boards, gears, "
@@ -9933,6 +9934,7 @@ void MainWindow::showEvent(QShowEvent* event) {
     // The start-up questions wait until the splash has faded, so nothing pops up over it.
     auto afterSplash = [this] {
       startuplog::startupFinished();
+      checkGraphics();
       offerDataMove();
       // Recent projects are in File > Recent (and File > Recent projects…); nothing pops up.
       // Look for update requests and new versions a moment later, once the window is settled.
@@ -9948,8 +9950,56 @@ void MainWindow::showEvent(QShowEvent* event) {
   }
 }
 
+void MainWindow::checkGraphics() {
+  if (!view || view->graphicsReady()) return;
+  QString problem = view->graphicsProblem();
+  if (problem.isEmpty()) {
+    // OpenGL was never set up: fine while the window is hidden, a problem once it is on screen.
+    if (isMinimized() || !view->isVisible() || view->isValid()) return;
+    problem = QStringLiteral("DaedalCAD could not open OpenGL on this PC at all.");
+  }
+  startuplog::note(QStringLiteral("Told the user the 3D view cannot be drawn: %1").arg(problem));
+  const QString fixes = QStringLiteral(
+      "What usually fixes it:<ul>"
+      "<li>Update your graphics driver, from the maker of your PC or laptop, or from Intel, NVIDIA or AMD.</li>"
+      "<li>On a laptop with two graphics chips: Windows Settings → System → Display → <b>Graphics</b>, add DaedalCAD and "
+      "choose <b>High performance</b>.</li></ul>");
+  if (QWidget* host = view->parentWidget()) {
+    if (!graphicsNotice) {
+      graphicsNotice = new QLabel(host);
+      graphicsNotice->setWordWrap(true);
+      graphicsNotice->setTextFormat(Qt::RichText);
+      graphicsNotice->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+      graphicsNotice->setStyleSheet(QStringLiteral(
+          "QLabel { background: #161b22; color: #ece6da; border: 1px solid #e87400; border-radius: 6px; padding: 14px; }"));
+    }
+    graphicsNotice->setText(QStringLiteral("<b style='color:#ffb15a'>The 3D view cannot be drawn.</b><br><br>%1<br><br>%2"
+                                           "Start DaedalCAD with --debug for a log to send along if it stays like this.")
+                                .arg(problem.toHtmlEscaped(), fixes));
+    graphicsNotice->show();
+    graphicsNotice->raise();
+    placeOverlays();
+  }
+  QMessageBox box(this);
+  box.setIcon(QMessageBox::Warning);
+  box.setWindowTitle(QStringLiteral("The 3D view cannot be drawn"));
+  box.setTextFormat(Qt::RichText);
+  box.setText(QStringLiteral("<b>The 3D view cannot be drawn.</b><br><br>%1<br><br>%2"
+                             "DaedalCAD keeps running, but the 3D view stays empty until this is fixed.")
+                  .arg(problem.toHtmlEscaped(), fixes));
+  box.exec();
+}
+
 void MainWindow::placeOverlays() {
   QWidget* host = view ? view->parentWidget() : nullptr;
+  if (host && graphicsNotice && graphicsNotice->isVisible()) {
+    const int width = std::min(560, host->width() - 32);
+    graphicsNotice->setFixedWidth(std::max(width, 200));
+    const int height = graphicsNotice->heightForWidth(graphicsNotice->width());
+    if (height > 0) graphicsNotice->setFixedHeight(height);
+    graphicsNotice->move((host->width() - graphicsNotice->width()) / 2, std::max(16, (host->height() - graphicsNotice->height()) / 3));
+    graphicsNotice->raise();
+  }
   if (!host || !filletPopup || !busyWrap) return;
   auto placeAt = [&](QFrame* popup, int y) {
     if (!popup) return y;

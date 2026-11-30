@@ -224,12 +224,6 @@ if(WIN32)
   target_sources(DaedalCAD PRIVATE "${CMAKE_BINARY_DIR}/version.rc")
 endif()
 
-# The log (startuplog.h) in detailed mode by default: for a build to send to someone whose
-# DaedalCAD will not start. Any build gives the same with --debug-log.
-option(DAEDALCAD_DEBUG_LOG "Write the detailed log by default" OFF)
-if(DAEDALCAD_DEBUG_LOG)
-  target_compile_definitions(DaedalCAD PRIVATE DAEDALCAD_DEBUG_LOG)
-endif()
 if(WIN32)
   # Crash and hang dumps (startuplog.cpp).
   target_link_libraries(DaedalCAD PRIVATE dbghelp)

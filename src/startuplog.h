@@ -1,25 +1,26 @@
 #pragma once
 
-// DaedalCAD.log: what happened while DaedalCAD started (and Qt's warnings after that), written
-// line by line so it is there even when DaedalCAD stops halfway. On Windows it also catches a crash
-// (crash-<time>.dmp plus a message) and a start-up that hangs (hang-<time>.dmp).
+// DaedalCAD.log, for when DaedalCAD will not start or misbehaves. Started with --debug, DaedalCAD
+// writes it line by line from the first thing main() does, so it is there even when DaedalCAD stops
+// halfway: the system, each start-up step, how Qt loads its plugins and sets up OpenGL, and Qt's
+// messages. A start-up that hangs saves hang-<time>.dmp (Windows).
+//
+// Without --debug nothing is written, except when DaedalCAD crashes: then the lines kept in memory
+// go to the log after all, with crash-<time>.dmp and a message saying where (Windows).
 //
 // Folder: %LOCALAPPDATA%\DaedalCAD\logs on Windows, ~/.local/state/DaedalCAD/logs elsewhere. The
 // run before is kept as DaedalCAD-previous.log.
-//
-// Detailed mode (Qt's plugin loading, the OpenGL setup and Qt's debug messages too): build with
-// -DDAEDALCAD_DEBUG_LOG=ON, start with --debug-log, or set DAEDALCAD_DEBUG_LOG=1.
 
 #include <QString>
 
 namespace startuplog {
 
-// The first thing main() does, before QApplication: opens the log and writes what DaedalCAD is
-// running on. Also sets Qt's logging up for detailed mode, which has to happen before QApplication.
+// The first thing main() does, before QApplication: notes what DaedalCAD is running on, and with
+// --debug opens the log and turns Qt's own logging on (which has to happen before QApplication).
 void begin(int argc, char** argv);
 // A step of the start-up (or anything else worth a line), with the time since begin().
 void note(const QString& line);
-// Sends Qt's messages to the log too (warnings and worse; everything in detailed mode).
+// Sends Qt's messages to the log too (warnings and worse; everything with --debug).
 void captureQtMessages();
 // The window is up and drawn: stops the hang watch.
 void startupFinished();
@@ -28,6 +29,7 @@ void end(int exitCode);
 
 QString folder();
 QString filePath();
-bool detailed();
+// Started with --debug.
+bool enabled();
 
 }  // namespace startuplog

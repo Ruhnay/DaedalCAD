@@ -54,7 +54,10 @@ std::FILE* file = nullptr;
 QString logFolder;
 QString logPath;
 QElapsedTimer clock;
-bool detailedMode = false;
+bool enabledMode = false;  // started with --debug: the log is written as it goes
+// The lines so far, kept in memory either way: a crash writes them out even without --debug.
+QStringList memory;
+constexpr int kMemoryLines = 400;
 QString lastStep = QStringLiteral("starting");
 std::atomic<bool> finished{false};
 std::atomic<bool> reported{false};  // a crash is reported once, however many handlers see it
@@ -71,10 +74,9 @@ const char* kNewline = "\n";
 #endif
 
 // With the lock held.
-void writeLine(const QString& line) {
+void writeRaw(const QString& line) {
   if (!file || full) return;
-  const double seconds = clock.isValid() ? clock.elapsed() / 1000.0 : 0.0;
-  QByteArray text = QStringLiteral("%1 s  ").arg(seconds, 8, 'f', 3).toUtf8() + line.toUtf8() + kNewline;
+  QByteArray text = line.toUtf8() + kNewline;
   if (written + text.size() > kMaxBytes) {
     text = QByteArray("(the log is full; later lines are left out)") + kNewline;
     full = true;
@@ -82,6 +84,15 @@ void writeLine(const QString& line) {
   std::fwrite(text.constData(), 1, static_cast<size_t>(text.size()), file);
   std::fflush(file);
   written += text.size();
+}
+
+// With the lock held.
+void writeLine(const QString& line) {
+  const double seconds = clock.isValid() ? clock.elapsed() / 1000.0 : 0.0;
+  const QString stamped = QStringLiteral("%1 s  ").arg(seconds, 8, 'f', 3) + line;
+  memory << stamped;
+  if (memory.size() > kMemoryLines) memory.removeFirst();
+  writeRaw(stamped);
 }
 
 QString defaultFolder() {
@@ -125,6 +136,12 @@ bool openLog() {
     }
   }
   return false;
+}
+
+// A crash without --debug: the log is opened now, with everything kept in memory so far.
+void openForCrash() {
+  if (file || !openLog()) return;
+  for (const QString& line : memory) writeRaw(line);
 }
 
 #ifdef _WIN32
@@ -182,6 +199,7 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS* info) {
   QString step;
   {
     std::lock_guard<std::mutex> guard(lock());
+    openForCrash();
     step = lastStep;
     writeLine(QStringLiteral("CRASH: exception 0x%1 in %2+0x%3 (last step: %4)")
                   .arg(static_cast<qulonglong>(code), 8, 16, QLatin1Char('0'))
@@ -251,6 +269,7 @@ void onTerminate() {
     QString step;
     {
       std::lock_guard<std::mutex> guard(lock());
+      openForCrash();
       step = lastStep;
       writeLine(QStringLiteral("CRASH: %1 (last step: %2)").arg(what, step));
     }
@@ -267,6 +286,7 @@ void onAbort(int) {
     QString step;
     {
       std::lock_guard<std::mutex> guard(lock());
+      openForCrash();
       step = lastStep;
       writeLine(QStringLiteral("CRASH: stopped by abort() (last step: %1)").arg(step));
     }
@@ -279,7 +299,7 @@ void onAbort(int) {
 }
 
 void onQtMessage(QtMsgType type, const QMessageLogContext& context, const QString& message) {
-  if (type != QtDebugMsg || detailedMode) {
+  if (type != QtDebugMsg || enabledMode) {
     const char* level = "debug";
     switch (type) {
       case QtDebugMsg: level = "debug"; break;
@@ -317,14 +337,9 @@ void watchForHang() {
 
 void begin(int argc, char** argv) {
   clock.start();
-#ifdef DAEDALCAD_DEBUG_LOG
-  detailedMode = true;
-#endif
   for (int i = 1; i < argc; ++i)
-    if (qstrcmp(argv[i], "--debug-log") == 0) detailedMode = true;
-  const QString fromEnvironment = qEnvironmentVariable("DAEDALCAD_DEBUG_LOG");
-  if (!fromEnvironment.isEmpty() && fromEnvironment != QStringLiteral("0")) detailedMode = true;
-  if (detailedMode) {
+    if (qstrcmp(argv[i], "--debug") == 0 || qstrcmp(argv[i], "--debug-log") == 0) enabledMode = true;
+  if (enabledMode) {
     // Qt reads these when QApplication starts: which plugins it loads and how it sets up OpenGL.
     qputenv("QT_DEBUG_PLUGINS", "1");
     QByteArray rules = qgetenv("QT_LOGGING_RULES");
@@ -334,10 +349,10 @@ void begin(int argc, char** argv) {
   }
 
   std::lock_guard<std::mutex> guard(lock());
-  if (!openLog()) return;
+  if (enabledMode) openLog();
   writeLine(QStringLiteral("DaedalCAD %1, started %2").arg(QStringLiteral(DAEDALCAD_VERSION),
                                                             QDateTime::currentDateTime().toString(Qt::ISODate)));
-  writeLine(QStringLiteral("Detailed log: %1").arg(detailedMode ? "yes" : "no (start with --debug-log for more)"));
+  writeLine(enabledMode ? QStringLiteral("Debug log (started with --debug)") : QStringLiteral("Crash report (start with --debug for the full log)"));
 #ifdef _WIN32
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -364,7 +379,7 @@ void begin(int argc, char** argv) {
 #endif
   std::set_terminate(onTerminate);
   std::signal(SIGABRT, onAbort);
-  watchForHang();
+  if (enabledMode) watchForHang();
 }
 
 void note(const QString& line) {
@@ -392,6 +407,6 @@ void end(int exitCode) {
 
 QString folder() { return logFolder.isEmpty() ? defaultFolder() : logFolder; }
 QString filePath() { return logPath; }
-bool detailed() { return detailedMode; }
+bool enabled() { return enabledMode; }
 
 }  // namespace startuplog

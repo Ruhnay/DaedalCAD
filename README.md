@@ -109,4 +109,4 @@ What came out of all this is DaedalCAD. I simply like technology. I have a Bambu
 
 It's a hobby project, so expect the odd bug. If you find one, have an idea, or made something cool with it, I'd love to hear about it on the [Discord](https://discord.gg/Z8mMTZK6B6).
 
-If DaedalCAD won't start or crashes, the log helps a lot: `%LOCALAPPDATA%\DaedalCAD\logs\DaedalCAD.log` on Windows (About → Open log folder when it does start), plus any `crash-*.dmp` or `hang-*.dmp` file next to it.
+If DaedalCAD won't start or crashes, start it with `--debug` (for example `DaedalCAD.exe --debug` in a command prompt, or add it to a shortcut's Target). It then writes `%LOCALAPPDATA%\DaedalCAD\logs\DaedalCAD.log` on Windows (About → Open log folder when it does start). A crash saves a report there too, with or without `--debug`.

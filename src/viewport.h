@@ -69,6 +69,10 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   // Isometric: orthographic, from the front-right corner at the true isometric angle.
   void isometricView();
   void viewFrom(int face) { lookFace(face); }  // 0 Right, 1 Left, 2 Back, 3 Front, 4 Top, 5 Bottom
+  // False when OpenGL could not be set up for the view (it then stays empty); graphicsProblem() says
+  // why, in words for the user (empty when OpenGL was never tried, e.g. the window was never shown).
+  bool graphicsReady() const { return glReady; }
+  QString graphicsProblem() const { return glProblem; }
   // See-through parts (DrawItem::ghost) can be clicked while this is on (Align picks one to line up with).
   void setGhostsPickable(bool on) { ghostsPickable = on; }
   void setMeasureReadout(bool haveA, const QVector3D& a, bool haveB, const QVector3D& b, bool haveSize, const QVector3D& size);
@@ -213,6 +217,7 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   int tool = 0;
   bool dirty = true;
   bool glReady = false;
+  QString glProblem;
   std::vector<PickEdge> filletPick;
   std::vector<int> filletOn;
   bool filletAll = false;

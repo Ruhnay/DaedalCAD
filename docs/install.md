@@ -35,7 +35,6 @@ Options, as switches for the script or as words after `build-windows.bat`:
 | `-Run` | `run` | Start DaedalCAD when it is built. |
 | `-Reconfigure` | `reconfigure` | Start the CMake configuration over. The Manifold download is kept. |
 | `-CheckOnly` | `check` | Only report what is installed and what is missing. |
-| `-DebugLog` | `debuglog` | A build that writes the detailed log (`DaedalCAD.log`) by default, to give to someone whose DaedalCAD will not start. Keep `build\Release\DaedalCAD.pdb` with it: crash dumps from that build need it. The next build without the option is a normal one again. |
 
 For example `build-windows.bat step run`, or `.\setup-windows.ps1 -WithStep -Run`. Once
 OpenCASCADE is installed, later builds use it without the option.

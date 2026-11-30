@@ -875,6 +875,8 @@ bool Viewport::compile() {
 void Viewport::initializeGL() {
   startuplog::note(QStringLiteral("Setting up OpenGL"));
   const bool functions = initializeOpenGLFunctions();
+  const QSurfaceFormat got = context() ? context()->format() : QSurfaceFormat();
+  QString renderer;
   {
     const QSurfaceFormat format = context() ? context()->format() : QSurfaceFormat();
     // Through the context's basic functions: they work even when the 3.3 ones above did not load.
@@ -883,22 +885,36 @@ void Viewport::initializeGL() {
       const auto* value = basic ? reinterpret_cast<const char*>(basic->glGetString(name)) : nullptr;
       return value ? QString::fromLatin1(value) : QStringLiteral("?");
     };
+    renderer = text(GL_RENDERER);
     startuplog::note(QStringLiteral("OpenGL %1.%2 %3: %4 / %5 / %6, GLSL %7")
                          .arg(format.majorVersion())
                          .arg(format.minorVersion())
                          .arg(format.profile() == QSurfaceFormat::CoreProfile ? QStringLiteral("core") : QStringLiteral("compatibility"))
                          .arg(text(GL_VENDOR), text(GL_RENDERER), text(GL_VERSION), text(GL_SHADING_LANGUAGE_VERSION)));
   }
+  // Windows' own stand-ins when no graphics driver handles OpenGL for DaedalCAD.
+  const bool software = renderer.contains(QStringLiteral("llvmpipe"), Qt::CaseInsensitive) ||
+                        renderer.contains(QStringLiteral("GDI Generic"), Qt::CaseInsensitive) ||
+                        renderer.contains(QStringLiteral("Basic Render"), Qt::CaseInsensitive);
+  const QString version = QStringLiteral("%1.%2").arg(got.majorVersion()).arg(got.minorVersion());
   if (!functions) {
-    // Drawing would crash: leave the view empty instead (the log says why).
+    // Drawing would crash: leave the view empty and say why.
+    glProblem = software ? QStringLiteral("No graphics driver offered OpenGL to DaedalCAD, so it got a software stand-in that "
+                                          "only has OpenGL %1. DaedalCAD needs OpenGL 3.3.")
+                               .arg(version)
+                         : QStringLiteral("Your graphics driver only offers OpenGL %1 (%2). DaedalCAD needs OpenGL 3.3.").arg(version, renderer);
     startuplog::note(QStringLiteral("OpenGL 3.3 core functions are not available: the 3D view stays empty"));
+    return;
+  }
+  if (!compile()) {
+    glProblem = QStringLiteral("Your graphics driver (%1, OpenGL %2) could not prepare the 3D view's drawing.").arg(renderer, version);
+    startuplog::note(QStringLiteral("The view's shaders did not compile (see the Qt warnings above): the 3D view stays empty"));
     return;
   }
   glReady = true;
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LESS);
   glDisable(GL_CULL_FACE);
-  if (!compile()) startuplog::note(QStringLiteral("The view's shaders did not compile (see the Qt warnings above)"));
   glGenVertexArrays(1, &gridVao);
   glGenBuffers(1, &gridVbo);
   rebuildGrid();

@@ -219,6 +219,9 @@ class MainWindow : public QMainWindow {
   void duplicateSelectionInPlace();
   void syncActions();
   void placeOverlays();
+  // After start-up: when the 3D view could not get OpenGL, say why and what usually fixes it.
+  void checkGraphics();
+  QLabel* graphicsNotice = nullptr;
   bool sceneIsHeavy() const;
   void runBusy(const std::function<void()>& work, bool immediate);
   // runBusy, or straight away if a busy job is already running (runBusy would skip it).

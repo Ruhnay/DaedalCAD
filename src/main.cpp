@@ -12,6 +12,16 @@
 #include <QSurfaceFormat>
 
 
+#ifdef _WIN32
+// Laptops with two graphics chips: ask for the dedicated NVIDIA or AMD one. It has a full OpenGL
+// driver and is much faster; the built-in chip's driver sometimes offers no usable OpenGL at all.
+// Windows' Settings > System > Display > Graphics can still choose otherwise for DaedalCAD.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 int main(int argc, char** argv) {
   // Before anything else, so a start-up that stops halfway still leaves a trace (see startuplog.h).
   startuplog::begin(argc, argv);
