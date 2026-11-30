@@ -44,6 +44,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
+#include <QDropEvent>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QSaveFile>
@@ -415,6 +416,7 @@ QJsonObject toJson(const Document& doc) {
     obj["drot"] = vecJson(node.drot);
     obj["resize"] = vecJson(node.resize);
     obj["color"] = node.color.name(QColor::HexRgb);
+    if (!node.part.isEmpty()) obj["part"] = node.part;
     nodes.append(obj);
   }
   QJsonObject root;
@@ -428,6 +430,11 @@ QJsonObject toJson(const Document& doc) {
   root["quality"] = doc.quality;
   root["filletSegments"] = doc.filletSegments;
   root["nodes"] = nodes;
+  if (!doc.parts.empty()) {
+    QJsonArray parts;
+    for (const PartDef& part : doc.parts) parts.append(QJsonObject{{"id", part.id}, {"name", part.name}});
+    root["parts"] = parts;
+  }
   return root;
 }
 
@@ -555,7 +562,13 @@ Document fromJson(const QJsonObject& root) {
     vecRead(obj["drot"], node.drot);
     vecRead(obj["resize"], node.resize);
     node.color = QColor(obj["color"].toString("#d7c4a3"));
+    node.part = obj["part"].toString();
     if (!node.id.isEmpty()) doc.nodes.push_back(node);
+  }
+  for (const QJsonValue& value : root["parts"].toArray()) {
+    const QJsonObject obj = value.toObject();
+    PartDef part{obj["id"].toString(), obj["name"].toString(QStringLiteral("Part"))};
+    if (!part.id.isEmpty() && !doc.findPart(part.id)) doc.parts.push_back(part);
   }
   return doc;
 }
@@ -1774,6 +1787,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       "QDockWidget#modelDock QDoubleSpinBox, QDockWidget#modelDock QComboBox {"
       " background: #161b22; color: #ece6da; border: 1px solid #2c3340; }"
       "QDockWidget#modelDock QScrollArea { border: none; background: #0b0d11; }"
+      "QDockWidget#modelDock QToolButton#modeButton { background: #161b22; color: #b8b1a5; border: 1px solid #2c3340; padding: 5px 4px; }"
+      "QDockWidget#modelDock QToolButton#modeButton:hover { background: #222833; color: #ece6da; }"
+      "QDockWidget#modelDock QToolButton#modeButton:checked { background: #3a2a1c; color: #ffb15a; border: 1px solid #e87400; }"
+      "QDockWidget#modelDock QWidget#activePartBar { background: #2a1c10; }"
+      "QDockWidget#modelDock QWidget#activePartBar QLabel { background: transparent; color: #ffb15a; }"
       "QFrame#filletPopup, QFrame#repeatPopup, QFrame#alignPopup, QFrame#faceFilletPopup, QFrame#colorPopup, QFrame#toolPopup, QFrame#sectionBar { background: #0b0d11; border: 1px solid #e87400; }"
       "QFrame#filletPopup QLabel, QFrame#repeatPopup QLabel, QFrame#alignPopup QLabel, QFrame#faceFilletPopup QLabel, QFrame#colorPopup QLabel, QFrame#toolPopup QLabel { background: #0b0d11; color: #ece6da; }"
       "QFrame#busyWrap { background: #0b0d11; border: 1px solid #e87400; }"
@@ -1807,6 +1825,19 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
       textTimer->stop();
       refreshScene();
     }
+  }
+  if (tree && watched == tree->viewport() && event->type() == QEvent::Drop) {
+    // The list is rebuilt from the design, never moved by hand: a drop only says which part.
+    auto* drop = static_cast<QDropEvent*>(event);
+    if (drop->source() == tree && assemblyMode) {
+      const QPoint at = drop->position().toPoint();
+      drop->setDropAction(Qt::IgnoreAction);
+      drop->accept();
+      QTimer::singleShot(0, this, [this, at] { assemblyDrop(at); });
+    } else {
+      drop->ignore();
+    }
+    return true;
   }
   if (view && watched == view->parentWidget() && event->type() == QEvent::Resize) {
     auto* host = view->parentWidget();
@@ -1843,6 +1874,7 @@ void MainWindow::buildUi() {
   connect(view, &Viewport::worldFacePicked, this, [this](const QString& id, QVector3D centre, QVector3D normal) {
     if (tool == 12) {
       if (id.isEmpty()) status(QStringLiteral("Click a face of a part: that face goes down onto the plate."));
+      else if (isLocked(id)) status(QStringLiteral("That part is locked: you are working in another part. Press Done in the list to reach it."));
       else layFlat(id, normal);
     } else if (tool == 13) {
       if (id.isEmpty()) clearFaceWorkplane();
@@ -1865,6 +1897,17 @@ void MainWindow::buildUi() {
         return;
       }
     }
+    // Align: a see-through part (outside the part being worked on) is one to line up with; it stays.
+    if (alignPopup && alignPopup->isVisible() && !id.isEmpty() && isLocked(id)) {
+      const QString root = doc.topLevelOf(id);
+      alignAnchorId = alignAnchorId == root ? QString() : root;
+      updateAlignOverlay();
+      const Node* anchor = doc.find(alignAnchorId);
+      status(anchor ? QStringLiteral("Lining up with %1 (it stays, it is in another part). Click a dot.").arg(anchor->name)
+                    : QStringLiteral("Nothing fixed: the parts line up on the selection as a whole."));
+      return;
+    }
+    if (!id.isEmpty() && isLocked(id)) return;
     if (id.isEmpty()) selection.clear();
     else if (mods.testFlag(Qt::ShiftModifier)) {
       if (!selection.contains(id)) selection << id;
@@ -1883,7 +1926,8 @@ void MainWindow::buildUi() {
     // Picking a part makes its middle the focus point (the view turns and zooms around it).
     if (!id.isEmpty() && !selection.isEmpty() && tool == 0) view->focusOn(selection);
   });
-  connect(view, &Viewport::marqueeSelected, this, [this](const QStringList& ids, Qt::KeyboardModifiers mods) {
+  connect(view, &Viewport::marqueeSelected, this, [this](const QStringList& allIds, Qt::KeyboardModifiers mods) {
+    const QStringList ids = withoutLocked(allIds);
     if (mods.testFlag(Qt::ShiftModifier)) {
       for (const QString& id : ids) {
         if (!selection.contains(id)) selection << id;
@@ -2002,10 +2046,38 @@ void MainWindow::buildUi() {
   tree = new QTreeWidget(this);
   tree->setHeaderHidden(true);
   tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  tree->setEditTriggers(QAbstractItemView::EditKeyPressed);  // F2 renames a part; double-click works in it
+  tree->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(tree, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) { showTreeMenu(pos); });
+  tree->viewport()->installEventFilter(this);
+  connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
+    if (loading || !item) return;
+    const QString partId = item->data(0, Qt::UserRole + 1).toString();
+    PartDef* part = doc.findPart(partId);
+    const QString name = item->text(0).trimmed();
+    if (!part || name.isEmpty() || name == part->name) {
+      QTimer::singleShot(0, this, [this] { refreshTree(); });
+      return;
+    }
+    pushUndo();
+    part->name = name;
+    QTimer::singleShot(0, this, [this] { refreshTree(); });
+  });
   connect(tree, &QTreeWidget::itemSelectionChanged, this, [this] {
     if (loading) return;
     selection.clear();
-    for (QTreeWidgetItem* item : tree->selectedItems()) selection << item->data(0, Qt::UserRole).toString();
+    for (QTreeWidgetItem* item : tree->selectedItems()) {
+      // A part's row selects everything in it.
+      const QString partId = item->data(0, Qt::UserRole + 1).toString();
+      if (!partId.isEmpty()) {
+        for (const Node* node : doc.children(QString()))
+          if (node->part == partId && !selection.contains(node->id)) selection << node->id;
+        continue;
+      }
+      const QString id = item->data(0, Qt::UserRole).toString();
+      if (!id.isEmpty() && !selection.contains(id)) selection << id;
+    }
+    selection = withoutLocked(selection);
     for (int i = 0; i < 3; ++i) {
       multiPosLast[i] = 0;
       multiRotLast[i] = 0;
@@ -2017,6 +2089,11 @@ void MainWindow::buildUi() {
   });
   connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
     if (!item || loading) return;
+    // A part's row: work in it (again: stop).
+    if (const QString partId = item->data(0, Qt::UserRole + 1).toString(); !partId.isEmpty()) {
+      QTimer::singleShot(0, this, [this, partId] { workInPart(activePart == partId ? QString() : partId); });
+      return;
+    }
     const QString id = item->data(0, Qt::UserRole).toString();
     if (id.isEmpty()) return;
     if (const Node* node = doc.find(id); node && node->sculpt) {
@@ -3098,8 +3175,48 @@ void MainWindow::buildUi() {
   scroll->setWidget(formHost);
   formHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   scroll->setMaximumHeight(88);
+  // Model Tree or Assembly: two ways of listing the same design.
+  auto* treeHost = new QWidget(this);
+  auto* treeColumn = new QVBoxLayout(treeHost);
+  treeColumn->setContentsMargins(0, 0, 0, 0);
+  treeColumn->setSpacing(4);
+  auto* modeRow = new QHBoxLayout;
+  modeRow->setSpacing(0);
+  treeModeButton = new QToolButton(treeHost);
+  treeModeButton->setText(QStringLiteral("Model Tree"));
+  treeModeButton->setToolTip(QStringLiteral("Every object and group, as they are built."));
+  assemblyModeButton = new QToolButton(treeHost);
+  assemblyModeButton->setText(QStringLiteral("Assembly"));
+  assemblyModeButton->setToolTip(QStringLiteral(
+      "The design as parts: put objects together in a part, and work in one part while the others stay see-through and locked."));
+  for (QToolButton* button : {treeModeButton, assemblyModeButton}) {
+    button->setObjectName(QStringLiteral("modeButton"));
+    button->setCheckable(true);
+    button->setAutoExclusive(true);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    modeRow->addWidget(button);
+  }
+  treeModeButton->setChecked(true);
+  connect(treeModeButton, &QToolButton::clicked, this, [this] { setAssemblyMode(false); });
+  connect(assemblyModeButton, &QToolButton::clicked, this, [this] { setAssemblyMode(true); });
+  treeColumn->addLayout(modeRow);
+  activePartBar = new QWidget(treeHost);
+  activePartBar->setObjectName(QStringLiteral("activePartBar"));
+  activePartBar->setAttribute(Qt::WA_StyledBackground, true);
+  auto* activeRow = new QHBoxLayout(activePartBar);
+  activeRow->setContentsMargins(6, 3, 3, 3);
+  activePartLabel = new QLabel(activePartBar);
+  activePartLabel->setWordWrap(true);
+  auto* leavePart = new QPushButton(QStringLiteral("Done"), activePartBar);
+  leavePart->setToolTip(QStringLiteral("Stop working in this part: everything can be picked again."));
+  connect(leavePart, &QPushButton::clicked, this, [this] { workInPart(QString()); });
+  activeRow->addWidget(activePartLabel, 1);
+  activeRow->addWidget(leavePart);
+  activePartBar->hide();
+  treeColumn->addWidget(activePartBar);
+  treeColumn->addWidget(tree, 1);
   auto* split = new QSplitter(Qt::Vertical, this);
-  split->addWidget(tree);
+  split->addWidget(treeHost);
   split->addWidget(scroll);
   split->setStretchFactor(0, 1);
   split->setStretchFactor(1, 0);
@@ -3107,6 +3224,7 @@ void MainWindow::buildUi() {
   left->setObjectName("modelDock");
   left->setWidget(split);
   addDockWidget(Qt::LeftDockWidgetArea, left);
+  modelDock = left;
 
   auto configureList = [](ShapeList* list) {
     list->setIconSize(QSize(28, 28));
@@ -3566,6 +3684,7 @@ void MainWindow::buildUi() {
   connect(view, &Viewport::faceChosen, this, [this](const QString& id, const QVector<QVector3D>& loop, QVector3D normal,
                                                      QVector3D axis) {
     if (loop.size() < 3) return;
+    if (isLocked(id)) { status(QStringLiteral("That part is locked: you are working in another part. Press Done in the list to reach it.")); return; }
     if (tool == 6) { extrudePickedFace(id, loop, normal, axis); return; }
     QVector<QVector3D> outline;
     bool innerBoundary = false;
@@ -3672,7 +3791,8 @@ void MainWindow::buildUi() {
   });
   connect(view, &Viewport::smoothFaceChosen, this,
           [this](const QString& id, const QVector<QVector3D>& loop, const QVector<QVector3D>& normals, QVector3D hit) {
-            if (tool == 7) filletPickedSurface(id, loop, normals, hit);
+            if (isLocked(id)) status(QStringLiteral("That part is locked: you are working in another part. Press Done in the list to reach it."));
+            else if (tool == 7) filletPickedSurface(id, loop, normals, hit);
           });
   tools->addSeparator();
   tools->addAction("Hole", this, [this] {
@@ -4176,6 +4296,7 @@ void MainWindow::buildUi() {
       return;
     pushUndo();
     doc.nodes.clear();
+    doc.parts.clear();
     selection.clear();
     projectDirectory.clear();
     refreshTree();
@@ -4275,8 +4396,20 @@ void MainWindow::buildUi() {
 }
 
 void MainWindow::refreshTree() {
+  // A part being worked on that is gone (undo, another project): work in everything again.
+  if (!activePart.isEmpty() && !doc.findPart(activePart)) {
+    activePart.clear();
+    if (view) view->setGhostsPickable(false);
+  }
+  // Objects that newly arrived on the bed while working in a part go into it.
+  if (assemblyMode && !activePart.isEmpty()) {
+    for (Node& node : doc.nodes)
+      if (node.parentId.isEmpty() && !knownTopIds.contains(node.id) && !doc.findPart(node.part)) node.part = activePart;
+  }
+  rememberTopIds();
   loading = true;
   tree->clear();
+  const QColor lockedText(QStringLiteral("#626b77"));
   std::function<void(const QString&, QTreeWidgetItem*)> walk = [&](const QString& parent, QTreeWidgetItem* parentItem) {
     for (const Node* node : doc.children(parent)) {
       auto* item = parentItem ? new QTreeWidgetItem(parentItem) : new QTreeWidgetItem(tree);
@@ -4285,14 +4418,267 @@ void MainWindow::refreshTree() {
       if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
       item->setText(0, label);
       item->setData(0, Qt::UserRole, node->id);
-      item->setSelected(selection.contains(node->id));
+      if (isLocked(node->id)) {
+        item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
+        item->setForeground(0, lockedText);
+      } else {
+        item->setSelected(selection.contains(node->id));
+      }
       // A merged part's own parts stay out of sight until it is unmerged.
       if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
     }
   };
-  walk(QString(), nullptr);
+  if (!assemblyMode) {
+    walk(QString(), nullptr);
+  } else {
+    // Parts first, each with the objects in it; then what is in no part.
+    QFont partFont = tree->font();
+    partFont.setBold(true);
+    for (const PartDef& part : doc.parts) {
+      auto* row = new QTreeWidgetItem(tree);
+      int count = 0;
+      for (const Node* node : doc.children(QString())) count += node->part == part.id ? 1 : 0;
+      row->setText(0, part.name);
+      row->setToolTip(0, QStringLiteral("%1 object%2. Double-click to work in it; drag objects onto it to add them; F2 renames it.")
+                             .arg(count)
+                             .arg(count == 1 ? QString() : QStringLiteral("s")));
+      row->setData(0, Qt::UserRole + 1, part.id);
+      row->setFont(0, partFont);
+      row->setIcon(0, toolIcon(QStringLiteral("Group")));
+      row->setFlags(row->flags() | Qt::ItemIsEditable | Qt::ItemIsDropEnabled);
+      if (part.id == activePart) row->setForeground(0, QColor(QStringLiteral("#ffb15a")));
+      else if (!activePart.isEmpty()) {
+        row->setFlags(row->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
+        row->setForeground(0, lockedText);
+      }
+      for (const Node* node : doc.children(QString())) {
+        if (node->part != part.id) continue;
+        auto* item = new QTreeWidgetItem(row);
+        QString label = node->name;
+        if (node->hole) label += QStringLiteral("  · hole");
+        if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
+        item->setText(0, label);
+        item->setData(0, Qt::UserRole, node->id);
+        if (isLocked(node->id)) {
+          item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
+          item->setForeground(0, lockedText);
+        } else {
+          item->setSelected(selection.contains(node->id));
+        }
+        if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
+      }
+      if (count == 0) {
+        auto* empty = new QTreeWidgetItem(row);
+        empty->setText(0, QStringLiteral("(empty: new shapes go here while you work in it)"));
+        empty->setFlags(Qt::ItemIsEnabled);
+        empty->setForeground(0, lockedText);
+      }
+    }
+    bool loose = false;
+    for (const Node* node : doc.children(QString())) loose = loose || !doc.findPart(node->part);
+    if (loose) {
+      auto* header = new QTreeWidgetItem(tree);
+      header->setText(0, doc.parts.empty() ? QStringLiteral("Not in a part yet: select objects, right-click, Create part")
+                                           : QStringLiteral("Not in a part"));
+      header->setFlags(Qt::ItemIsEnabled | Qt::ItemIsDropEnabled);
+      header->setData(0, Qt::UserRole + 2, true);  // dropping here takes objects out of their part
+      header->setForeground(0, lockedText);
+      for (const Node* node : doc.children(QString())) {
+        if (doc.findPart(node->part)) continue;
+        auto* item = new QTreeWidgetItem(header);
+        QString label = node->name;
+        if (node->hole) label += QStringLiteral("  · hole");
+        if (node->kind == Node::Kind::Group && node->merged) label += QStringLiteral("  · merged");
+        item->setText(0, label);
+        item->setData(0, Qt::UserRole, node->id);
+        if (isLocked(node->id)) {
+          item->setFlags(item->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsDragEnabled);
+          item->setForeground(0, lockedText);
+        } else {
+          item->setSelected(selection.contains(node->id));
+        }
+        if (!(node->kind == Node::Kind::Group && node->merged)) walk(node->id, item);
+      }
+    }
+  }
   tree->expandAll();
   loading = false;
+}
+
+void MainWindow::rememberTopIds() {
+  knownTopIds.clear();
+  for (const Node& node : doc.nodes)
+    if (node.parentId.isEmpty()) knownTopIds.insert(node.id);
+}
+
+bool MainWindow::isLocked(const QString& id) const {
+  if (!assemblyMode || activePart.isEmpty() || id.isEmpty() || !doc.find(id)) return false;
+  // Just made and not yet in the list: it is about to join the part being worked on.
+  const QString top = doc.topLevelOf(id);
+  if (!knownTopIds.contains(top) && !doc.findPart(doc.find(top)->part)) return false;
+  return doc.partOf(id) != activePart;
+}
+
+QStringList MainWindow::withoutLocked(const QStringList& ids) const {
+  QStringList kept;
+  for (const QString& id : ids)
+    if (!isLocked(id)) kept << id;
+  return kept;
+}
+
+void MainWindow::setAssemblyMode(bool on) {
+  if (treeModeButton) treeModeButton->setChecked(!on);
+  if (assemblyModeButton) assemblyModeButton->setChecked(on);
+  if (assemblyMode == on) return;
+  assemblyMode = on;
+  activePart.clear();
+  if (view) view->setGhostsPickable(false);
+  if (modelDock) modelDock->setWindowTitle(on ? QStringLiteral("Assembly") : QStringLiteral("Model Tree"));
+  if (activePartBar) activePartBar->hide();
+  // Dragging rows onto a part only means something here.
+  tree->setDragDropMode(on ? QAbstractItemView::DragDrop : QAbstractItemView::NoDragDrop);
+  tree->setDragEnabled(on);
+  tree->setAcceptDrops(on);
+  tree->viewport()->setAcceptDrops(on);
+  tree->setDropIndicatorShown(on);
+  refreshTree();
+  refreshScene();
+  if (on)
+    status(doc.parts.empty() ? QStringLiteral("Assembly: select the objects that make one part, right-click them in the list and pick Create part.")
+                             : QStringLiteral("Assembly: double-click a part to work in it. The others turn see-through and locked."));
+  else
+    status(QStringLiteral("Model Tree: everything as it is built, groups as groups."));
+}
+
+void MainWindow::workInPart(const QString& partId) {
+  const PartDef* part = doc.findPart(partId);
+  activePart = part ? part->id : QString();
+  if (activePartBar) {
+    activePartBar->setVisible(part != nullptr);
+    if (part) activePartLabel->setText(QStringLiteral("Working in <b>%1</b>").arg(part->name.toHtmlEscaped()));
+  }
+  selection = withoutLocked(selection);
+  rememberTopIds();
+  refreshTree();
+  loadInspector();
+  refreshScene();
+  syncActions();
+  if (part)
+    status(QStringLiteral("Working in %1: the rest is see-through and locked, and new shapes go into %1. Press Done to leave it.")
+               .arg(part->name));
+  else
+    status(QStringLiteral("Working in every part again."));
+}
+
+void MainWindow::createPartFromSelection() {
+  const QStringList ids = withoutLocked(selection);
+  if (ids.isEmpty()) {
+    status(QStringLiteral("Select the objects that make up the part first."));
+    return;
+  }
+  pushUndo();
+  const QString partId = doc.createPart(ids);
+  if (partId.isEmpty()) {
+    undoStack.pop_back();
+    return;
+  }
+  refreshTree();
+  const PartDef* part = doc.findPart(partId);
+  status(QStringLiteral("Made %1. Double-click it to work in it; press F2 on it to rename it.").arg(part ? part->name : QString()));
+}
+
+void MainWindow::showTreeMenu(const QPoint& pos) {
+  QTreeWidgetItem* item = tree->itemAt(pos);
+  QMenu menu(this);
+  if (!assemblyMode) {
+    menu.addAction(QStringLiteral("Show as assembly"), this, [this] { setAssemblyMode(true); });
+    menu.exec(tree->viewport()->mapToGlobal(pos));
+    return;
+  }
+  const QString partId = item ? item->data(0, Qt::UserRole + 1).toString() : QString();
+  if (!partId.isEmpty()) {
+    const PartDef* part = doc.findPart(partId);
+    if (!part) return;
+    if (activePart == partId) menu.addAction(QStringLiteral("Done working in %1").arg(part->name), this, [this] { workInPart(QString()); });
+    else menu.addAction(QStringLiteral("Work in %1").arg(part->name), this, [this, partId] { workInPart(partId); });
+    menu.addAction(QStringLiteral("Rename…"), this, [this, item] { tree->editItem(item, 0); });
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("Remove part (keep its objects)"), this, [this, partId] {
+      pushUndo();
+      doc.removePart(partId);
+      if (activePart == partId) workInPart(QString());
+      else refreshTree();
+      status(QStringLiteral("Part removed. Its objects are still there, in no part."));
+    });
+  } else {
+    const QStringList ids = withoutLocked(selection);
+    QAction* create = menu.addAction(QStringLiteral("Create part from selection"), this, [this] { createPartFromSelection(); });
+    create->setEnabled(!ids.isEmpty());
+    if (!doc.parts.empty()) {
+      QMenu* into = menu.addMenu(QStringLiteral("Move to part"));
+      into->setEnabled(!ids.isEmpty() && activePart.isEmpty());
+      for (const PartDef& part : doc.parts) {
+        const QString target = part.id;
+        into->addAction(part.name, this, [this, ids, target] {
+          pushUndo();
+          doc.assignToPart(ids, target);
+          refreshTree();
+        });
+      }
+      QAction* out = menu.addAction(QStringLiteral("Take out of its part"), this, [this, ids] {
+        pushUndo();
+        doc.assignToPart(ids, QString());
+        refreshTree();
+      });
+      bool inPart = false;
+      for (const QString& id : ids) inPart = inPart || !doc.partOf(id).isEmpty();
+      out->setEnabled(inPart && activePart.isEmpty());
+    }
+  }
+  menu.addSeparator();
+  menu.addAction(QStringLiteral("Back to Model Tree"), this, [this] { setAssemblyMode(false); });
+  menu.exec(tree->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::assemblyDrop(const QPoint& pos) {
+  QTreeWidgetItem* target = tree->itemAt(pos);
+  // Dropped on an object in a part: into that part.
+  while (target && target->parent() && target->data(0, Qt::UserRole + 1).toString().isEmpty() &&
+         !target->data(0, Qt::UserRole + 2).toBool())
+    target = target->parent();
+  if (!target) return;
+  const QString partId = target->data(0, Qt::UserRole + 1).toString();
+  const bool takeOut = target->data(0, Qt::UserRole + 2).toBool();
+  if (partId.isEmpty() && !takeOut) return;
+  QStringList ids;
+  QStringList mergedParts;
+  for (QTreeWidgetItem* item : tree->selectedItems()) {
+    const QString draggedPart = item->data(0, Qt::UserRole + 1).toString();
+    if (!draggedPart.isEmpty()) {
+      if (draggedPart != partId) mergedParts << draggedPart;
+      continue;
+    }
+    const QString id = item->data(0, Qt::UserRole).toString();
+    if (!id.isEmpty() && !isLocked(id)) ids << id;
+  }
+  if (ids.isEmpty() && mergedParts.isEmpty()) return;
+  if (takeOut && !mergedParts.isEmpty()) return;  // a whole part dropped on "Not in a part": nothing to do
+  pushUndo();
+  QStringList names;
+  for (const QString& merged : mergedParts) {
+    if (const PartDef* part = doc.findPart(merged)) names << part->name;
+    for (Node& node : doc.nodes)
+      if (node.parentId.isEmpty() && node.part == merged) node.part = partId;
+    doc.removePart(merged);
+    if (activePart == merged) activePart = partId;
+  }
+  doc.assignToPart(ids, takeOut ? QString() : partId);
+  if (!activePart.isEmpty()) workInPart(activePart);
+  else refreshTree();
+  const PartDef* part = doc.findPart(partId);
+  if (takeOut) status(QStringLiteral("Taken out of their part."));
+  else if (!names.isEmpty()) status(QStringLiteral("%1 joined %2.").arg(names.join(QStringLiteral(", ")), part ? part->name : QString()));
+  else if (part) status(QStringLiteral("Moved into %1.").arg(part->name));
 }
 
 bool drawMeshCenter(const CpuMesh& mesh, double center[3]) {
@@ -4377,6 +4763,8 @@ void MainWindow::refreshScene(bool quick) {
       status(QStringLiteral("Gizmo moved to the center of the group."));
       return;
     }
+    if (assemblyMode && !activePart.isEmpty())
+      for (DrawItem& item : items) item.ghost = !item.gizmo && isLocked(item.id);
     view->setItems(std::move(items), doc.workplaneZ);
     if (!warning.isEmpty()) status(warning);
   };
@@ -4724,6 +5112,8 @@ void MainWindow::updateMergeButton() {
 }
 
 void MainWindow::syncActions() {
+  // Align can pick a see-through part to line up with; otherwise clicks pass through them.
+  if (view) view->setGhostsPickable(alignPopup && alignPopup->isVisible());
   for (QAction* action : findChildren<QAction*>()) {
     const QString text = action->text();
     if (text == "Move") action->setChecked(tool == 0 && panel == 0);
@@ -5156,6 +5546,7 @@ void MainWindow::undo() {
   redoStack.push_back(doc);
   doc = std::move(undoStack.back());
   undoStack.pop_back();
+  rememberTopIds();
   selection.clear();
   refreshTree();
   loadInspector();
@@ -5168,6 +5559,7 @@ void MainWindow::redo() {
   undoStack.push_back(doc);
   doc = std::move(redoStack.back());
   redoStack.pop_back();
+  rememberTopIds();
   selection.clear();
   refreshTree();
   loadInspector();
@@ -5306,6 +5698,20 @@ void MainWindow::showHelp() {
        "Only the view is cut: the parts, the export and printing are untouched. You can keep working while it is on.<br><br>"
        "To really cut a part there, select it and press <b>Cut away</b>: the side the view hides is taken off. The part "
        "becomes a group with a hole that does the cut, so ungroup it to move the cut or take it off again."},
+      {"assembly", "Assembly",
+       "Above the list on the left you can switch between <b>Model Tree</b> and <b>Assembly</b>. The model tree shows every "
+       "object and group as it is built. Assembly shows the design as <b>parts</b>: the pieces you print and put together, "
+       "such as a box, its lid and a hinge pin.<br><br>"
+       "To make a part, select the objects that belong to it (in the list or in the view), right-click them in the list and "
+       "pick <b>Create part from selection</b>. Drag objects onto a part to add them to it, or drag one part onto another to put "
+       "them together. F2 renames a part.<br><br>"
+       "Double-click a part to <b>work in it</b>: the other parts turn see-through and locked, so clicks and selection boxes go "
+       "straight through them. New shapes you place go into the part you are working in. You can still measure to the other "
+       "parts, stand things on them and line up with them: in <b>Align</b>, click a see-through part and the selection lines up "
+       "with it while it stays where it is. Press <b>Done</b> (or double-click the part again) to reach everything again.<br><br>"
+       "Parts only change how the list is shown and what you can reach. Groups stay groups, holes cut as they always did and "
+       "exports are unchanged; switching back to Model Tree shows everything exactly as it is. The parts are saved with the "
+       "project."},
       {"threads", "Threads on cylinders",
        "Any cylinder can be threaded: select it and pick a size under <b>Thread</b> (M2 to M36, or Custom for its own "
        "diameter). The size sets the diameter; <b>Pitch</b> is the standard coarse pitch unless you set one.<br><br>"
@@ -5763,6 +6169,13 @@ std::vector<MainWindow::AlignEntry> MainWindow::alignEntries() const {
     if (!alignmentWorldBounds(doc, *node, &mn, &mx)) continue;
     entries.push_back({node->id, mn, mx});
   }
+  // Assembly mode: a locked part picked to line up with takes part without being selected.
+  if (!alignAnchorId.isEmpty() && !selection.contains(alignAnchorId) && isLocked(alignAnchorId))
+    if (const Node* anchor = doc.find(alignAnchorId)) {
+      QVector3D mn;
+      QVector3D mx;
+      if (alignmentWorldBounds(doc, *anchor, &mn, &mx)) entries.push_back({anchor->id, mn, mx});
+    }
   return entries;
 }
 
@@ -5782,7 +6195,8 @@ QString MainWindow::alignRootFor(const QString& id) const {
 
 void MainWindow::updateAlignOverlay() {
   if (!view) return;
-  if (!alignPopup || !alignPopup->isVisible() || selection.size() < 2) {
+  const bool outsideAnchor = !alignAnchorId.isEmpty() && isLocked(alignAnchorId);
+  if (!alignPopup || !alignPopup->isVisible() || selection.size() < (outsideAnchor ? 1 : 2)) {
     view->setAlignBoxes({}, {});
     return;
   }
@@ -5798,7 +6212,7 @@ void MainWindow::updateAlignOverlay() {
 }
 
 void MainWindow::alignSelection(int axis, int mode) {
-  if (selection.size() < 2) {
+  if (selection.size() < (!alignAnchorId.isEmpty() && isLocked(alignAnchorId) ? 1 : 2)) {
     status(QStringLiteral("Select two or more objects to align."));
     return;
   }
@@ -8611,6 +9025,7 @@ bool MainWindow::installProjectZip(const QString& path, const QString& forcedNam
   if (opening) {
     pushUndo();
     doc = std::move(loaded);
+    rememberTopIds();
     projectDirectory = QDir(directory).absolutePath();
     rememberProject(filePath);
     selection.clear();
@@ -8699,6 +9114,7 @@ bool MainWindow::loadProjectFile(const QString& path) {
   }
   pushUndo();
   doc = fromJson(parsed.object());
+  rememberTopIds();
   const QString directory = QFileInfo(path).absolutePath();
   for (Node& node : doc.nodes) {
     if (node.meshPath.isEmpty()) continue;

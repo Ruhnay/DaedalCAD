@@ -9,6 +9,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QVector3D>
 
@@ -265,6 +266,29 @@ class MainWindow : public QMainWindow {
 
   Viewport* view = nullptr;
   QTreeWidget* tree = nullptr;
+  // Assembly mode: the left list shows parts (named sets of objects) instead of the model tree.
+  // Working in a part (activePart) leaves the rest see-through and out of reach. Leaving the mode
+  // shows the model tree as it is; the parts are kept with the project for next time.
+  bool assemblyMode = false;
+  QString activePart;
+  QSet<QString> knownTopIds;  // objects on the bed already seen: new ones join the active part
+  class QDockWidget* modelDock = nullptr;
+  class QToolButton* treeModeButton = nullptr;
+  class QToolButton* assemblyModeButton = nullptr;
+  QWidget* activePartBar = nullptr;
+  QLabel* activePartLabel = nullptr;
+  void setAssemblyMode(bool on);
+  // Works in that part (empty: in everything again).
+  void workInPart(const QString& partId);
+  void createPartFromSelection();
+  void showTreeMenu(const QPoint& pos);
+  // A drop in the assembly list: the dragged rows go into the part they were dropped on (a part
+  // dropped on a part puts all its objects in that one).
+  void assemblyDrop(const QPoint& pos);
+  void rememberTopIds();
+  // In Assembly mode while working in a part: anything outside it is locked.
+  bool isLocked(const QString& id) const;
+  QStringList withoutLocked(const QStringList& ids) const;
   QLineEdit* nameEdit = nullptr;
   QPushButton* colorButton = nullptr;
   QDoubleSpinBox* posSpin[3]{};

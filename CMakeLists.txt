@@ -351,6 +351,14 @@ if(DAEDALCAD_FILLET_TESTS)
   add_test(NAME group_speed COMMAND group_speed_test)
   set_tests_properties(group_speed PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  # Assembly mode's parts: membership through groups, and parts following group, ungroup and copies.
+  add_executable(parts_test test/parts_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+  target_include_directories(parts_test PRIVATE src)
+  target_link_libraries(parts_test PRIVATE manifold Qt6::Widgets)
+  add_test(NAME parts COMMAND parts_test)
+  set_tests_properties(parts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   # Technical drawings: views, hidden lines, holes, dimensions, filament estimate, files.
   add_executable(drawing_test test/drawing_test.cpp src/drawing.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
                  src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)

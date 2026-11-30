@@ -22,6 +22,7 @@ Then shape it into what you need:
 - **Line things up:** mirror, align (pick parts, then click a dot), measure, and drop onto the bed or onto another part.
 - **Repeat** makes stepped copies, with a move, spin and scale each time.
 - **Group, merge and combine:** group and ungroup, with full undo and redo. **Merge** makes a group one solid part (Unmerge brings it back), **Hull** shrink-wraps parts into one smooth solid or a chain, and **Intersect** keeps only what parts have in common.
+- **Assembly:** switch the list on the left from Model Tree to Assembly to see the design as parts (a box, its lid, a pin). Work in one part while the others turn see-through and locked; new shapes go into it, and you can still line up with and stand things on the rest.
 - **Split** cuts a part in two with a plane, optionally with pin holes, pegs or a sliding dovetail to put it back together.
 - **Threads:** any cylinder can be an ISO metric thread from M2 to M36, as a threaded rod or a threaded hole.
 - **Text** in any font on your computer, straight or running along a curve.

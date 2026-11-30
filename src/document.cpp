@@ -95,6 +95,75 @@ std::vector<const Node*> Document::children(const QString& parentId) const {
   return out;
 }
 
+QString Document::topLevelOf(const QString& id) const {
+  const Node* node = find(id);
+  int guard = 0;
+  while (node && !node->parentId.isEmpty() && guard++ < 256) {
+    const Node* parent = find(node->parentId);
+    if (!parent) break;
+    node = parent;
+  }
+  return node ? node->id : QString();
+}
+
+QString Document::partOf(const QString& id) const {
+  const Node* top = find(topLevelOf(id));
+  if (!top || top->part.isEmpty() || !findPart(top->part)) return {};
+  return top->part;
+}
+
+PartDef* Document::findPart(const QString& id) {
+  if (id.isEmpty()) return nullptr;
+  for (PartDef& part : parts)
+    if (part.id == id) return &part;
+  return nullptr;
+}
+
+const PartDef* Document::findPart(const QString& id) const {
+  if (id.isEmpty()) return nullptr;
+  for (const PartDef& part : parts)
+    if (part.id == id) return &part;
+  return nullptr;
+}
+
+QString Document::createPart(const QStringList& ids, const QString& name) {
+  QStringList tops;
+  for (const QString& id : ids) {
+    const QString top = topLevelOf(id);
+    if (!top.isEmpty() && !tops.contains(top)) tops << top;
+  }
+  if (tops.isEmpty()) return {};
+  PartDef part;
+  part.id = newId();
+  part.name = name;
+  if (part.name.isEmpty()) {
+    // "Part 1", "Part 2", …: the first number not taken.
+    for (int n = 1;; ++n) {
+      const QString candidate = QStringLiteral("Part %1").arg(n);
+      bool taken = false;
+      for (const PartDef& other : parts) taken = taken || other.name == candidate;
+      if (!taken) {
+        part.name = candidate;
+        break;
+      }
+    }
+  }
+  parts.push_back(part);
+  assignToPart(tops, part.id);
+  return part.id;
+}
+
+void Document::assignToPart(const QStringList& ids, const QString& partId) {
+  for (const QString& id : ids)
+    if (Node* top = find(topLevelOf(id))) top->part = partId;
+}
+
+void Document::removePart(const QString& partId) {
+  for (Node& node : nodes)
+    if (node.part == partId) node.part.clear();
+  parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const PartDef& part) { return part.id == partId; }), parts.end());
+}
+
 QString Document::addShape(const QString& shape, double x, double y, double edgeFillet) {
   Node node;
   node.id = newId();
@@ -233,6 +302,7 @@ bool Document::makeGroup(const QStringList& ids, QString* error) {
   group.kind = Node::Kind::Group;
   group.id = newId();
   group.parentId = first->parentId;
+  group.part = first->part;  // on the bed, the group stays in the part its first object was in
   group.name = QStringLiteral("Group");
   double lo[3] = {1e300, 1e300, 1e300};
   double hi[3] = {-1e300, -1e300, -1e300};
@@ -287,6 +357,7 @@ bool Document::ungroup(const QString& id, QString* error) {
     decomposePlacement(world, node.pos, node.rot, node.scale);
     tidyPlacement(node);
     node.parentId = parent;
+    node.part = group->part;  // its objects stay in the group's part
   }
   remove(id);
   return true;
@@ -376,6 +447,7 @@ bool Document::repeat(const QStringList& ids, int count, const double moveIn[3],
   pattern.kind = Node::Kind::Pattern;
   pattern.id = newId();
   pattern.parentId = first->parentId;
+  pattern.part = first->part;
   pattern.name = QStringLiteral("Repeat ×%1").arg(count);
   pattern.count = std::max(1, count);
   for (int i = 0; i < 3; ++i) {

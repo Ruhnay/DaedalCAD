@@ -57,6 +57,7 @@ in vec3 vWorld;
 uniform vec3 uEye;       // the camera, to turn each face's normal towards it
 uniform vec3 uColor;
 uniform float uHole;
+uniform float uGhost;    // assembly mode: a part not being worked on, see-through
 uniform float uSelected;
 uniform vec4 uClip;      // section view: everything with dot(p, xyz) > w is cut away
 uniform float uClipOn;
@@ -66,7 +67,7 @@ out vec4 frag;
 void main() {
   if (uClipOn > 0.5 && dot(vWorld, uClip.xyz) > uClip.w) discard;
   // Where a part is cut open its inside shows: paint that as the cut face, hatched like a drawing.
-  if (uClipOn > 0.5 && !gl_FrontFacing && uHole < 0.5) {
+  if (uClipOn > 0.5 && !gl_FrontFacing && uHole < 0.5 && uGhost < 0.5) {
     float hatch = mod(gl_FragCoord.x + gl_FragCoord.y, 9.0) < 1.6 ? 0.55 : 1.0;
     frag = vec4(mix(uColor, vec3(0.86, 0.22, 0.16), 0.55) * 0.82 * hatch, 1.0);
     return;
@@ -81,11 +82,13 @@ void main() {
   vec3 color = uColor * light;
   if (uSelected > 0.5) color = mix(color, vec3(0.910, 0.455, 0.0), 0.42);
   // Faces that hang over steeper than the printer manages (and do not lie on the plate): red stripes.
-  if (uOverhang.x > 0.5 && uHole < 0.5 && gl_FrontFacing && n.z < uOverhang.y && vWorld.z > uPlate + 0.05) {
+  if (uOverhang.x > 0.5 && uHole < 0.5 && uGhost < 0.5 && gl_FrontFacing && n.z < uOverhang.y && vWorld.z > uPlate + 0.05) {
     float stripe = mod(gl_FragCoord.x - gl_FragCoord.y, 12.0) < 6.0 ? 1.0 : 0.62;
     color = mix(color, vec3(0.93, 0.16, 0.12) * stripe, 0.62);
   }
-  if (uHole > 0.5) {
+  if (uGhost > 0.5) {
+    frag = vec4(mix(color, vec3(0.62, 0.68, 0.76), 0.45), uHole > 0.5 ? 0.10 : 0.20);
+  } else if (uHole > 0.5) {
     color = mix(color, vec3(0.831, 0.396, 0.310), 0.55);
     frag = vec4(color, 0.42);
   } else {
@@ -937,6 +940,7 @@ void Viewport::upload() {
     instance.vbo = found->second.vbo;
     instance.count = found->second.count;
     instance.hole = item.hole && !preview;
+    instance.ghost = item.ghost && !preview;
     instance.selected = item.selected && !preview;
     instance.color = QVector3D(item.color.redF(), item.color.greenF(), item.color.blueF());
     instance.model = item.model;
@@ -1643,6 +1647,7 @@ QString Viewport::pickId(const QPointF& pos) const {
   float best = 1e9f;
   QString id;
   for (const DrawItem& item : items) {
+    if (item.ghost && !ghostsPickable) continue;
     float dist = 0;
     int tri = -1;
     if (hitItem(item, origin, dir, best, &dist, &tri)) {
@@ -2208,7 +2213,7 @@ QStringList Viewport::marqueeIds(const QRectF& rect, bool crossing) const {
   for (const DrawItem& item : items) {
     // The selected part counts too (it is the one drawn with the handles), so a box around it and
     // its neighbours selects them all.
-    if (meshOf(item.mesh).triangles <= 0 || item.copyIndex != 0 || item.id.isEmpty() || seen.contains(item.id)) continue;
+    if (meshOf(item.mesh).triangles <= 0 || item.copyIndex != 0 || item.id.isEmpty() || item.ghost || seen.contains(item.id)) continue;
     QVector3D lo;
     QVector3D hi;
     if (!meshBox(meshOf(item.mesh), &lo, &hi)) continue;
@@ -2258,6 +2263,7 @@ void Viewport::paintGL() {
   glUniform3f(glGetUniformLocation(meshProgram, "uEye"), eyePosition().x(), eyePosition().y(), eyePosition().z());
   const int colorLoc = glGetUniformLocation(meshProgram, "uColor");
   const int holeLoc = glGetUniformLocation(meshProgram, "uHole");
+  const int ghostLoc = glGetUniformLocation(meshProgram, "uGhost");
   const int selectedLoc = glGetUniformLocation(meshProgram, "uSelected");
   glUniform1f(glGetUniformLocation(meshProgram, "uClipOn"), sectionOn ? 1.f : 0.f);
   glUniform2f(glGetUniformLocation(meshProgram, "uOverhang"), overhangOn ? 1.f : 0.f,
@@ -2272,7 +2278,7 @@ void Viewport::paintGL() {
   std::vector<const Gpu*> opaque;
   std::vector<const Gpu*> holes;
   opaque.reserve(gpu.size());
-  for (const Gpu& item : gpu) (item.hole ? holes : opaque).push_back(&item);
+  for (const Gpu& item : gpu) (item.hole || item.ghost ? holes : opaque).push_back(&item);
   auto farther = [&](const Gpu* a, const Gpu* b) {
     const QVector3D ca(a->model(0, 3), a->model(1, 3), a->model(2, 3));
     const QVector3D cb(b->model(0, 3), b->model(1, 3), b->model(2, 3));
@@ -2286,6 +2292,7 @@ void Viewport::paintGL() {
     if (preview) glUniform3f(colorLoc, 0.910f, 0.455f, 0.0f);
     else glUniform3f(colorLoc, item->color.x(), item->color.y(), item->color.z());
     glUniform1f(holeLoc, item->hole ? 1.f : 0.f);
+    glUniform1f(ghostLoc, item->ghost ? 1.f : 0.f);
     glUniform1f(selectedLoc, item->selected ? 1.f : 0.f);
     glBindVertexArray(item->vao);
     glDrawElements(GL_TRIANGLES, item->count, GL_UNSIGNED_INT, nullptr);

@@ -69,6 +69,8 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   // Isometric: orthographic, from the front-right corner at the true isometric angle.
   void isometricView();
   void viewFrom(int face) { lookFace(face); }  // 0 Right, 1 Left, 2 Back, 3 Front, 4 Top, 5 Bottom
+  // See-through parts (DrawItem::ghost) can be clicked while this is on (Align picks one to line up with).
+  void setGhostsPickable(bool on) { ghostsPickable = on; }
   void setMeasureReadout(bool haveA, const QVector3D& a, bool haveB, const QVector3D& b, bool haveSize, const QVector3D& size);
 
  signals:
@@ -124,6 +126,7 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     GLuint vbo = 0;
     GLsizei count = 0;
     bool hole = false;
+    bool ghost = false;
     bool selected = false;
     QVector3D color{0.84f, 0.77f, 0.64f};
     QMatrix4x4 model;
@@ -221,6 +224,7 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   int alignHover = -1;
   bool alignConsumed = false;
   bool sectionOn = false;
+  bool ghostsPickable = false;
   bool overhangOn = false;
   double overhangAngle = 45;
   int sectionAxis = 1;

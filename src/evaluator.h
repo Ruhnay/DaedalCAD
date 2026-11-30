@@ -54,6 +54,9 @@ struct DrawItem {
   bool hole = false;
   bool selected = false;
   bool gizmo = false;
+  // Assembly mode: a part other than the one being worked on, drawn see-through. Clicks and boxes
+  // pass through it; it can still be measured to, stood on or lined up with.
+  bool ghost = false;
   std::shared_ptr<const CpuMesh> mesh;
 };
 

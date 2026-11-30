@@ -142,6 +142,17 @@ struct Node {
   double drot[3] = {0, 0, 0};
   double resize[3] = {1, 1, 1};
   QColor color = QColor("#d7c4a3");
+  // Assembly mode: the part (PartDef id) this node belongs to. Only read on nodes on the bed; a node
+  // inside a group belongs to the part of the group it is in. Empty: not in a part.
+  QString part;
+};
+
+// A part in Assembly mode: a name for a set of objects on the bed (Node::part). It is a way of
+// looking at the design and working on one piece of it at a time; it changes nothing in the model
+// tree, the solids or the exports.
+struct PartDef {
+  QString id;
+  QString name;
 };
 
 struct Document {
@@ -160,11 +171,26 @@ struct Document {
   bool snapOn = true;
   int quality = 128;
   int filletSegments = 12;
+  // Assembly mode's parts, in the order they are listed.
+  std::vector<PartDef> parts;
 
   Node* find(const QString& id);
   const Node* find(const QString& id) const;
   std::vector<Node*> children(const QString& parentId);
   std::vector<const Node*> children(const QString& parentId) const;
+  // The node on the bed that `id` sits in (itself when it is on the bed); empty when unknown.
+  QString topLevelOf(const QString& id) const;
+  // The part `id` belongs to (through the node on the bed it sits in); empty when none.
+  QString partOf(const QString& id) const;
+  PartDef* findPart(const QString& id);
+  const PartDef* findPart(const QString& id) const;
+  // A new part holding the objects on the bed that `ids` sit in (taken out of any part they were in).
+  // Returns its id; empty when there is nothing to put in it.
+  QString createPart(const QStringList& ids, const QString& name = QString());
+  // Moves the objects on the bed that `ids` sit in into `partId` (empty: out of every part).
+  void assignToPart(const QStringList& ids, const QString& partId);
+  // Removes a part; its objects stay where they are, in no part.
+  void removePart(const QString& partId);
   QString addShape(const QString& shape, double x, double y, double edgeFillet = 0);
   void remove(const QString& id);
   bool groupSelected(const QStringList& ids, QString* error);
