@@ -552,6 +552,74 @@ int main() {
     check(!remesh(ball, 0.01, &out, &why) && !why.empty(), "a far too fine remesh is refused (" + why + ")");
   }
 
+  // --- Preparing a shape for sculpting keeps it exactly as it was: on its surface, edges sharp ---
+  {
+    // Distance from p to the nearest triangle of m (brute force; fine for small test shapes).
+    auto distanceTo = [](const Mesh& m, const vec3& p) {
+      double best = 1e18;
+      for (const Tri& t : m.tri) {
+        const vec3 a = m.pos[t[0]], b = m.pos[t[1]], c = m.pos[t[2]];
+        // Project onto the plane, then clamp to the triangle by checking the edges.
+        const vec3 n = manifold::la::normalize(manifold::la::cross(b - a, c - a));
+        const vec3 q = p - n * manifold::la::dot(p - a, n);
+        auto inside = [&](const vec3& x, const vec3& y) { return manifold::la::dot(manifold::la::cross(y - x, q - x), n) >= -1e-12; };
+        double d;
+        if (inside(a, b) && inside(b, c) && inside(c, a)) {
+          d = std::abs(manifold::la::dot(p - a, n));
+        } else {
+          auto seg = [&](const vec3& x, const vec3& y) {
+            const vec3 xy = y - x;
+            const double tt = std::clamp(manifold::la::dot(p - x, xy) / manifold::la::dot(xy, xy), 0.0, 1.0);
+            return manifold::la::length(p - (x + xy * tt));
+          };
+          d = std::min({seg(a, b), seg(b, c), seg(c, a)});
+        }
+        best = std::min(best, d);
+      }
+      return best;
+    };
+    struct Case { const char* name; manifold::Manifold solid; double edge; };
+    const Case cases[] = {
+        {"box", manifold::Manifold::Cube({20, 20, 20}, true), 0.8},
+        {"cone", manifold::Manifold::Cylinder(30, 12, 0, 64), 0.8},
+        {"cylinder", manifold::Manifold::Cylinder(10, 6, 6, 48), 0.6},
+    };
+    for (const Case& c : cases) {
+      const Mesh original = fromManifold(c.solid);
+      Mesh out;
+      std::string error;
+      const bool ok = refine(original, c.edge, &out, &error);
+      check(ok, std::string("prepare ") + c.name + ": made (" + error + ")");
+      if (!ok) continue;
+      sound(out, std::string("prepare ") + c.name);
+      double worst = 0;
+      for (const vec3& p : out.pos) worst = std::max(worst, distanceTo(original, p));
+      check(worst < 1e-7, std::string("prepare ") + c.name + ": every point on the original surface (worst " + num(worst) + " mm)");
+      const double v0 = volume(original), v1 = volume(out);
+      check(std::abs(v1 - v0) < v0 * 2e-3, std::string("prepare ") + c.name + ": volume kept (" + num(v1) + " vs " + num(v0) + ")");
+      const double edge = averageEdge(out);
+      check(edge > c.edge * 0.6 && edge < c.edge * 1.3, std::string("prepare ") + c.name + ": even triangles about the detail (" + num(edge) + ")");
+      check(out.tri.size() > original.tri.size() * 4, std::string("prepare ") + c.name + ": fine enough to sculpt (" + std::to_string(out.tri.size()) + " triangles)");
+      // Sharp corners and rims are still there: every original corner point is a point of the result.
+      int missing = 0;
+      for (const vec3& p : original.pos) {
+        bool found = false;
+        for (const vec3& q : out.pos) found = found || manifold::la::length(p - q) < 1e-9;
+        // Only the box's corners and the cone's tip are corners; rim points may slide along the rim.
+        if (!found && std::string(c.name) == "box") ++missing;
+      }
+      check(missing == 0, std::string("prepare ") + c.name + ": corners kept (" + std::to_string(missing) + " missing)");
+    }
+    // The old way rounds and roughens edges: show the difference stays.
+    Mesh rough;
+    std::string error;
+    remesh(fromManifold(manifold::Manifold::Cube({20, 20, 20}, true)), 0.8, &rough, &error);
+    double worstOld = 0;
+    const Mesh cube = fromManifold(manifold::Manifold::Cube({20, 20, 20}, true));
+    for (const vec3& p : rough.pos) worstOld = std::max(worstOld, distanceTo(cube, p));
+    std::printf("  (a remesh of the same box strays up to %.3f mm from it)\n", worstOld);
+  }
+
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   std::printf("sculpt checks took %.1f s\n", seconds);
   std::printf(failures ? "%d failure(s)\n" : "all sculpt checks passed\n", failures);

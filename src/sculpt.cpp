@@ -627,6 +627,461 @@ double remeshTriangleEstimate(const Mesh& in, double edge) {
   return area / (0.433 * edge * edge);
 }
 
+namespace {
+
+uint64_t edgeKey(uint32_t a, uint32_t b) {
+  if (a > b) std::swap(a, b);
+  return (uint64_t(a) << 32) | b;
+}
+
+vec3 closestOnSegment(const vec3& p, const vec3& a, const vec3& b) {
+  const vec3 ab = b - a;
+  const double len2 = la::dot(ab, ab);
+  const double t = len2 > 0 ? std::clamp(la::dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
+  return a + ab * t;
+}
+
+vec3 unitNormal(const Mesh& m, const Tri& t) {
+  const vec3 n = triNormalOf(m.pos[t[0]], m.pos[t[1]], m.pos[t[2]]);
+  const double l = la::length(n);
+  return l > 0 ? n / l : vec3(0, 0, 0);
+}
+
+// One vertex per position, and no triangles that fold onto a point or a line.
+Mesh welded(const Mesh& in) {
+  Mesh out;
+  std::unordered_map<std::string, uint32_t> seen;
+  std::vector<uint32_t> map(in.pos.size());
+  for (size_t i = 0; i < in.pos.size(); ++i) {
+    std::string key(reinterpret_cast<const char*>(&in.pos[i]), sizeof(vec3));
+    auto [it, fresh] = seen.emplace(key, static_cast<uint32_t>(out.pos.size()));
+    if (fresh) out.pos.push_back(in.pos[i]);
+    map[i] = it->second;
+  }
+  for (const Tri& t : in.tri) {
+    const Tri r{map[t[0]], map[t[1]], map[t[2]]};
+    if (r[0] != r[1] && r[1] != r[2] && r[2] != r[0]) out.tri.push_back(r);
+  }
+  return out;
+}
+
+// Drops removed triangles (marked by a first index of UINT32_MAX) and points no triangle uses.
+void compact(Mesh& m, std::vector<uint8_t>* kind) {
+  std::vector<Tri> tris;
+  tris.reserve(m.tri.size());
+  for (const Tri& t : m.tri)
+    if (t[0] != UINT32_MAX) tris.push_back(t);
+  std::vector<uint32_t> map(m.pos.size(), UINT32_MAX);
+  std::vector<vec3> pos;
+  std::vector<uint8_t> kinds;
+  for (Tri& t : tris)
+    for (uint32_t& v : t) {
+      if (map[v] == UINT32_MAX) {
+        map[v] = static_cast<uint32_t>(pos.size());
+        pos.push_back(m.pos[v]);
+        if (kind) kinds.push_back((*kind)[v]);
+      }
+      v = map[v];
+    }
+  m.pos = std::move(pos);
+  m.tri = std::move(tris);
+  if (kind) *kind = std::move(kinds);
+}
+
+// Isotropic remeshing (split long edges, collapse short ones, flip for even valence, relax along
+// the surface), held on the original surface and its sharp edges at every step.
+class Refiner {
+ public:
+  Refiner(const Mesh& reference, double edge) : ref(reference), target(edge) {}
+
+  bool run(Mesh* out, std::string* error) {
+    if (!closedManifold(ref)) {
+      if (error) *error = "The part is not one closed surface.";
+      return false;
+    }
+    findSharpEdges();
+    m = ref;
+    for (int round = 0; round < 6; ++round) {
+      splitLong(target * 4.0 / 3.0);
+      for (int k = 0; k < 2; ++k) collapseShort(target * 0.8, target * 4.0 / 3.0);
+      for (int k = 0; k < 2; ++k) flipForValence();
+      relax();
+    }
+    splitLong(target * 4.0 / 3.0);
+    // A point made halfway along an edge across a curve sits a hair inside it: put every point back.
+    for (size_t v = 0; v < m.pos.size(); ++v) m.pos[v] = onSurface(v, m.pos[v]);
+    compact(m, &kind);
+    if (!closedManifold(m)) {
+      if (error) *error = "Preparing the part did not come out closed.";
+      return false;
+    }
+    *out = std::move(m);
+    return true;
+  }
+
+ private:
+  const Mesh& ref;
+  double target;
+  StaticGrid refGrid, lineGrid;
+  Mesh lines;  // the original's sharp edges, as triangles (a, b, b) so the grid can sort them
+  Mesh m;
+  std::vector<uint8_t> kind;  // 0 on a face, 1 on a sharp edge, 2 a corner
+  std::unordered_map<uint64_t, bool> sharp;
+
+  void findSharpEdges() {
+    std::unordered_map<uint64_t, std::vector<uint32_t>> faces;
+    for (uint32_t t = 0; t < ref.tri.size(); ++t)
+      for (int i = 0; i < 3; ++i) faces[edgeKey(ref.tri[t][i], ref.tri[t][(i + 1) % 3])].push_back(t);
+    const double limit = std::cos(30.0 * 3.14159265358979 / 180.0);
+    for (const auto& [key, list] : faces) {
+      bool isSharp = list.size() != 2;
+      if (!isSharp) {
+        const vec3 a = unitNormal(ref, ref.tri[list[0]]), b = unitNormal(ref, ref.tri[list[1]]);
+        isSharp = la::dot(a, a) > 0 && la::dot(b, b) > 0 && la::dot(a, b) < limit;
+      }
+      if (!isSharp) continue;
+      sharp[key] = true;
+      const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+      lines.pos.push_back(ref.pos[a]);
+      lines.pos.push_back(ref.pos[b]);
+      const uint32_t i = static_cast<uint32_t>(lines.pos.size() - 2);
+      lines.tri.push_back({i, i + 1, i + 1});
+    }
+    const double cell = std::max(target * 2, averageEdge(ref) * 0.5);
+    refGrid.build(ref, cell);
+    if (!lines.tri.empty()) lineGrid.build(lines, cell);
+    // What each point is: on a face, along one sharp edge (two sharp edges meeting nearly straight
+    // on), or a corner that never moves.
+    kind.assign(ref.pos.size(), 0);
+    std::vector<std::vector<uint32_t>> along(ref.pos.size());
+    for (const auto& [key, unused] : sharp) {
+      const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+      along[a].push_back(b);
+      along[b].push_back(a);
+    }
+    for (size_t v = 0; v < along.size(); ++v) {
+      if (along[v].empty()) continue;
+      kind[v] = 2;
+      if (along[v].size() == 2) {
+        const vec3 d1 = la::normalize(ref.pos[along[v][0]] - ref.pos[v]), d2 = la::normalize(ref.pos[along[v][1]] - ref.pos[v]);
+        if (la::dot(d1, d2) < -0.85) kind[v] = 1;  // within about 30 degrees of straight on
+      }
+    }
+  }
+
+  bool isSharp(uint32_t a, uint32_t b) const { return sharp.count(edgeKey(a, b)) != 0; }
+
+  // The nearest point of the original surface to p (of its sharp edges, for a point on one); a
+  // corner stays where it is.
+  vec3 onSurface(size_t v, const vec3& p) const {
+    const double band = target * 3;
+    if (kind[v] == 2) return p;
+    if (kind[v] == 1) {
+      if (lines.tri.empty()) return p;
+      double best = band * band;
+      vec3 found = p;
+      const vec3 r(band, band, band);
+      lineGrid.forBox(p - r, p + r, [&](uint32_t t) {
+        const vec3 c = closestOnSegment(p, lines.pos[lines.tri[t][0]], lines.pos[lines.tri[t][1]]);
+        const double dd = la::dot(c - p, c - p);
+        if (dd < best) {
+          best = dd;
+          found = c;
+        }
+      });
+      return found;
+    }
+    vec3 found = p;
+    return nearestWithin(ref, refGrid, p, band, &found) < band ? found : p;
+  }
+
+  // Edge -> its two triangles.
+  std::unordered_map<uint64_t, std::array<uint32_t, 2>> edgeFaces() const {
+    std::unordered_map<uint64_t, std::array<uint32_t, 2>> out;
+    out.reserve(m.tri.size() * 2);
+    for (uint32_t t = 0; t < m.tri.size(); ++t) {
+      if (m.tri[t][0] == UINT32_MAX) continue;
+      for (int i = 0; i < 3; ++i) {
+        auto [it, fresh] = out.emplace(edgeKey(m.tri[t][i], m.tri[t][(i + 1) % 3]), std::array<uint32_t, 2>{t, UINT32_MAX});
+        if (!fresh) it->second[1] = t;
+      }
+    }
+    return out;
+  }
+
+  // The corner of triangle t that is neither a nor b.
+  static uint32_t third(const Tri& t, uint32_t a, uint32_t b) {
+    for (uint32_t v : t)
+      if (v != a && v != b) return v;
+    return UINT32_MAX;
+  }
+  // Triangle t turned so it reads (a, b, x).
+  static Tri startingAt(const Tri& t, uint32_t a) {
+    if (t[1] == a) return {t[1], t[2], t[0]};
+    if (t[2] == a) return {t[2], t[0], t[1]};
+    return t;
+  }
+
+  void splitLong(double longest) {
+    for (int pass = 0; pass < 30; ++pass) {
+      auto faces = edgeFaces();
+      std::vector<std::pair<double, uint64_t>> todo;
+      for (const auto& [key, f] : faces) {
+        const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+        const double len = la::length(m.pos[a] - m.pos[b]);
+        if (len > longest && f[1] != UINT32_MAX) todo.push_back({len, key});
+      }
+      if (todo.empty()) return;
+      std::sort(todo.begin(), todo.end(), std::greater<>());
+      std::vector<uint8_t> busy(m.tri.size(), 0);
+      for (const auto& [len, key] : todo) {
+        const auto f = faces[key];
+        if (busy[f[0]] || busy[f[1]]) continue;  // the next pass gets it
+        const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+        // Triangle 1 reads (a, b, c), triangle 2 (b, a, d).
+        uint32_t t1 = f[0], t2 = f[1];
+        Tri r1 = startingAt(m.tri[t1], a);
+        if (r1[1] != b) {
+          std::swap(t1, t2);
+          r1 = startingAt(m.tri[t1], a);
+        }
+        const uint32_t c = r1[2], d = third(m.tri[t2], a, b);
+        const uint32_t mid = static_cast<uint32_t>(m.pos.size());
+        m.pos.push_back((m.pos[a] + m.pos[b]) * 0.5);  // on the edge, so on the surface
+        const bool edgeSharp = isSharp(a, b);
+        kind.push_back(edgeSharp ? 1 : 0);
+        if (edgeSharp) {
+          sharp.erase(edgeKey(a, b));
+          sharp[edgeKey(a, mid)] = true;
+          sharp[edgeKey(mid, b)] = true;
+        }
+        m.tri[t1] = {a, mid, c};
+        m.tri[t2] = {b, mid, d};
+        m.tri.push_back({mid, b, c});
+        m.tri.push_back({mid, a, d});
+        busy[t1] = busy[t2] = 1;
+        busy.push_back(1);
+        busy.push_back(1);
+      }
+    }
+  }
+
+  void collapseShort(double shortest, double longest) {
+    std::vector<std::vector<uint32_t>> around(m.pos.size());
+    for (uint32_t t = 0; t < m.tri.size(); ++t)
+      if (m.tri[t][0] != UINT32_MAX)
+        for (uint32_t v : m.tri[t]) around[v].push_back(t);
+    std::vector<std::pair<double, uint64_t>> todo;
+    for (const auto& [key, f] : edgeFaces()) {
+      const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+      const double len = la::length(m.pos[a] - m.pos[b]);
+      if (len < shortest) todo.push_back({len, key});
+    }
+    std::sort(todo.begin(), todo.end());
+    std::vector<uint8_t> touched(m.pos.size(), 0);
+    auto ring = [&](uint32_t v) {
+      std::vector<uint32_t> out;
+      for (uint32_t t : around[v])
+        for (uint32_t w : m.tri[t])
+          if (w != v) out.push_back(w);
+      std::sort(out.begin(), out.end());
+      out.erase(std::unique(out.begin(), out.end()), out.end());
+      return out;
+    };
+    for (const auto& [len, key] : todo) {
+      uint32_t u = static_cast<uint32_t>(key >> 32), v = static_cast<uint32_t>(key & 0xffffffffu);
+      if (touched[u] || touched[v]) continue;
+      const bool edgeSharp = isSharp(u, v);
+      // Keep the point that matters more where it is; the other one goes into it.
+      if (kind[v] > kind[u]) std::swap(u, v);
+      if (kind[v] == 2) continue;                       // two corners
+      if (kind[v] == 1 && !edgeSharp) continue;          // a sharp-edge point only moves along its edge
+      if (kind[u] >= 1 && kind[v] >= 1 && !edgeSharp) continue;
+      const vec3 to = kind[u] == 0 && kind[v] == 0 ? (m.pos[u] + m.pos[v]) * 0.5 : m.pos[u];
+      // Stays a closed surface: the two only share the two points across the edge.
+      const auto ru = ring(u), rv = ring(v);
+      std::vector<uint32_t> shared;
+      std::set_intersection(ru.begin(), ru.end(), rv.begin(), rv.end(), std::back_inserter(shared));
+      if (shared.size() != 2) continue;
+      // Nothing gets too long or turns over.
+      bool ok = true;
+      for (uint32_t w : rv)
+        if (w != u && la::length(m.pos[w] - to) > longest) ok = false;
+      for (uint32_t t : around[v]) {
+        if (!ok) break;
+        const Tri& tri = m.tri[t];
+        if (tri[0] == u || tri[1] == u || tri[2] == u) continue;  // goes away
+        Tri moved = tri;
+        for (uint32_t& w : moved)
+          if (w == v) w = u;
+        const vec3 before = unitNormal(m, tri);
+        const vec3 saved = m.pos[u];
+        m.pos[u] = to;
+        const vec3 after = triNormalOf(m.pos[moved[0]], m.pos[moved[1]], m.pos[moved[2]]);
+        m.pos[u] = saved;
+        const double area = la::length(after);
+        if (area < 1e-12 || la::dot(before, after / area) < 0.7) ok = false;
+      }
+      if (!ok) continue;
+      if (kind[u] == 0 && kind[v] == 0) {
+        // Moving to the middle must not move u's other triangles over either.
+        const vec3 saved = m.pos[u];
+        for (uint32_t t : around[u]) {
+          const Tri& tri = m.tri[t];
+          if (tri[0] == v || tri[1] == v || tri[2] == v) continue;
+          const vec3 before = unitNormal(m, tri);
+          m.pos[u] = to;
+          const vec3 after = triNormalOf(m.pos[tri[0]], m.pos[tri[1]], m.pos[tri[2]]);
+          m.pos[u] = saved;
+          const double area = la::length(after);
+          if (area < 1e-12 || la::dot(before, after / area) < 0.7) ok = false;
+        }
+        if (!ok) continue;
+      }
+      m.pos[u] = to;
+      for (uint32_t t : around[v]) {
+        Tri& tri = m.tri[t];
+        if (tri[0] == u || tri[1] == u || tri[2] == u) {
+          tri = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+          continue;
+        }
+        for (uint32_t& w : tri)
+          if (w == v) w = u;
+      }
+      for (uint32_t w : rv) {
+        const auto it = sharp.find(edgeKey(v, w));
+        if (it == sharp.end()) continue;
+        sharp.erase(it);
+        if (w != u) sharp[edgeKey(u, w)] = true;
+      }
+      touched[u] = touched[v] = 1;
+      for (uint32_t w : ru) touched[w] = 1;
+      for (uint32_t w : rv) touched[w] = 1;
+    }
+    compactKeepingSharp();
+  }
+
+  // After triangles are dropped: renumber the points, carrying the sharp edges along.
+  void compactKeepingSharp() {
+    std::vector<uint32_t> map(m.pos.size(), UINT32_MAX);
+    uint32_t next = 0;
+    for (const Tri& t : m.tri)
+      if (t[0] != UINT32_MAX)
+        for (uint32_t v : t)
+          if (map[v] == UINT32_MAX) map[v] = next++;
+    std::unordered_map<uint64_t, bool> renamed;
+    for (const auto& [key, unused] : sharp) {
+      const uint32_t a = map[key >> 32], b = map[key & 0xffffffffu];
+      if (a != UINT32_MAX && b != UINT32_MAX) renamed[edgeKey(a, b)] = true;
+    }
+    sharp = std::move(renamed);
+    compact(m, &kind);
+  }
+
+  void flipForValence() {
+    std::vector<int> valence(m.pos.size(), 0);
+    auto faces = edgeFaces();
+    for (const auto& [key, f] : faces) {
+      ++valence[key >> 32];
+      ++valence[key & 0xffffffffu];
+    }
+    std::vector<uint8_t> touched(m.pos.size(), 0);
+    for (const auto& [key, f] : faces) {
+      if (f[1] == UINT32_MAX || sharp.count(key)) continue;
+      const uint32_t a = static_cast<uint32_t>(key >> 32), b = static_cast<uint32_t>(key & 0xffffffffu);
+      uint32_t t1 = f[0], t2 = f[1];
+      Tri r1 = startingAt(m.tri[t1], a);
+      if (r1[1] != b) {
+        std::swap(t1, t2);
+        r1 = startingAt(m.tri[t1], a);
+      }
+      const uint32_t c = r1[2], d = third(m.tri[t2], a, b);
+      if (c == d || touched[a] || touched[b] || touched[c] || touched[d] || faces.count(edgeKey(c, d))) continue;
+      auto off = [](int n) { return std::abs(n - 6); };
+      const int before = off(valence[a]) + off(valence[b]) + off(valence[c]) + off(valence[d]);
+      const int after = off(valence[a] - 1) + off(valence[b] - 1) + off(valence[c] + 1) + off(valence[d] + 1);
+      if (after >= before) continue;
+      // Only where the four points lie flat, so the surface stays where it is.
+      const vec3 n1 = unitNormal(m, m.tri[t1]), n2 = unitNormal(m, m.tri[t2]);
+      const Tri f1{c, a, d}, f2{d, b, c};
+      const vec3 m1 = unitNormal(m, f1), m2 = unitNormal(m, f2);
+      if (la::dot(n1, n2) < 0.9998 || la::dot(m1, m2) < 0.9998 || la::dot(m1, n1) < 0.999 || la::dot(m2, n1) < 0.999) continue;
+      m.tri[t1] = f1;
+      m.tri[t2] = f2;
+      --valence[a];
+      --valence[b];
+      ++valence[c];
+      ++valence[d];
+      touched[a] = touched[b] = touched[c] = touched[d] = 1;
+    }
+  }
+
+  void relax() {
+    const auto ring = neighbours(m);
+    const std::vector<vec3> normal = vertexNormals(m);
+    std::vector<vec3> next = m.pos;
+    for (size_t v = 0; v < m.pos.size(); ++v) {
+      if (kind[v] == 2 || ring[v].empty()) continue;
+      const vec3 p = m.pos[v];
+      if (kind[v] == 1) {
+        // Along the sharp edge, to the middle of its two neighbours on it, then back onto the edge.
+        std::vector<uint32_t> on;
+        for (uint32_t w : ring[v])
+          if (isSharp(static_cast<uint32_t>(v), w)) on.push_back(w);
+        if (on.size() != 2 || lines.tri.empty()) continue;
+        const vec3 mid = (m.pos[on[0]] + m.pos[on[1]]) * 0.5;
+        const vec3 dir = la::normalize(m.pos[on[1]] - m.pos[on[0]]);
+        next[v] = onSurface(v, p + dir * la::dot(mid - p, dir));
+        continue;
+      }
+      // On a face: toward the middle of its neighbours, along the surface, then back onto it.
+      vec3 mid(0, 0, 0);
+      for (uint32_t w : ring[v]) mid += m.pos[w];
+      mid = mid / double(ring[v].size());
+      const vec3 move = mid - p;
+      next[v] = onSurface(v, p + move - normal[v] * la::dot(move, normal[v]));
+    }
+    // A point is only moved where that turns none of its triangles over.
+    std::vector<std::vector<uint32_t>> around(m.pos.size());
+    for (uint32_t t = 0; t < m.tri.size(); ++t)
+      for (uint32_t v : m.tri[t]) around[v].push_back(t);
+    for (size_t v = 0; v < m.pos.size(); ++v) {
+      if (next[v] == m.pos[v]) continue;
+      const vec3 old = m.pos[v];
+      bool ok = true;
+      for (uint32_t t : around[v]) {
+        const vec3 before = unitNormal(m, m.tri[t]);
+        m.pos[v] = next[v];
+        const vec3 after = triNormalOf(m.pos[m.tri[t][0]], m.pos[m.tri[t][1]], m.pos[m.tri[t][2]]);
+        m.pos[v] = old;
+        const double area = la::length(after);
+        if (area < 1e-12 || la::dot(before, after / area) < 0.5) ok = false;
+      }
+      if (ok) m.pos[v] = next[v];
+    }
+  }
+};
+
+}  // namespace
+
+bool refine(const Mesh& in, double edge, Mesh* out, std::string* error) {
+  if (in.tri.empty()) {
+    if (error) *error = "There is no surface to prepare.";
+    return false;
+  }
+  if (!(edge > 0)) {
+    if (error) *error = "The detail must be more than 0 mm.";
+    return false;
+  }
+  if (remeshTriangleEstimate(in, edge) > 3e6) {
+    if (error) *error = "That would make more than 3 million triangles. Choose a larger detail (in mm).";
+    return false;
+  }
+  const Mesh reference = welded(in);
+  Refiner refiner(reference, edge);
+  return refiner.run(out, error);
+}
+
 bool remesh(const Mesh& in, double edge, Mesh* out, std::string* error) {
   auto fail = [&](const char* text) {
     if (error) *error = text;

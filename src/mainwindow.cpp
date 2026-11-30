@@ -6320,7 +6320,10 @@ void MainWindow::sculptPart(const QString& id) {
   for (size_t i = 0; i + 2 < tris.size(); i += 3)
     mesh.tri.push_back({static_cast<uint32_t>(tris[i]), static_cast<uint32_t>(tris[i + 1]), static_cast<uint32_t>(tris[i + 2])});
   if (!again) {
-    // Even triangles to push around: about 120 along the part's diagonal.
+    // Even triangles to push around: about 120 along the part's diagonal. They stay exactly on the
+    // part's surface, sharp edges and corners included, so preparing it changes nothing about its
+    // shape; only when that cannot be done (a surface that is not closed) is it rebuilt, which
+    // rounds edges off.
     sculpt::vec3 lo, hi;
     sculpt::bounds(mesh, &lo, &hi);
     const double detail = std::clamp(std::round(manifold::la::length(hi - lo) / 120 * 20) / 20, 0.15, 3.0);
@@ -6328,7 +6331,7 @@ void MainWindow::sculptPart(const QString& id) {
     std::string error;
     bool done = false;
     status(QStringLiteral("Preparing %1 for sculpting…").arg(node->name));
-    runBusy([&] { done = sculpt::remesh(mesh, detail, &even, &error); }, true);
+    runBusy([&] { done = sculpt::refine(mesh, detail, &even, &error) || sculpt::remesh(mesh, detail, &even, &error); }, true);
     if (!done) {
       QMessageBox::warning(this, QStringLiteral("Sculpt"), QString::fromStdString(error));
       return;

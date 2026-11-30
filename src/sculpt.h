@@ -71,6 +71,11 @@ bool startShape(const std::string& kind, double size, double edge, Mesh* out, st
 // The surface rebuilt as an even mesh with edges about `edge` mm (a voxel remesh). It is closed and
 // does not pass through itself; parts that overlapped are joined.
 bool remesh(const Mesh& in, double edge, Mesh* out, std::string* error);
+// Even triangles of about `edge` mm that stay exactly on the input surface and keep its sharp
+// edges and corners (where faces meet at more than 30 degrees): for a part about to be sculpted, so
+// preparing it changes nothing about its shape. Unlike remesh it does not join overlapping parts.
+// False (with *error) when the input is not one closed surface or the result would not be.
+bool refine(const Mesh& in, double edge, Mesh* out, std::string* error);
 // Roughly how many triangles remesh would make (to warn before a very fine detail).
 double remeshTriangleEstimate(const Mesh& in, double edge);
 
