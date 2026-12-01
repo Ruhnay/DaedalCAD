@@ -10171,13 +10171,32 @@ void MainWindow::placeOverlays() {
     graphicsNotice->raise();
   }
   if (!host || !filletPopup || !busyWrap) return;
+  // The height a window really needs at this width. Its size hint alone comes out short when text
+  // wraps (more lines at the fixed width than the hint counted), and then the layout squeezes the
+  // last row into the border.
+  auto neededHeight = [](QWidget* popup, int width) {
+    int height = popup->sizeHint().height();
+    if (QLayout* layout = popup->layout(); layout && layout->hasHeightForWidth())
+      height = std::max(height, layout->totalHeightForWidth(width));
+    if (QLayout* layout = popup->layout()) height = std::max(height, layout->totalMinimumSize().height());
+    return height;
+  };
   auto placeAt = [&](QFrame* popup, int y) {
     if (!popup) return y;
     const bool paired = popup == colorPopup || popup == toolPopup;
     const int popupWidth = paired ? 280 : std::max(248, popup->sizeHint().width());
+    // Every tool window keeps a little room under its last row.
+    if (QLayout* layout = popup->layout(); layout && popup != colorPopup) {
+      QMargins margins = layout->contentsMargins();
+      if (margins.bottom() < 14) {
+        margins.setBottom(14);
+        layout->setContentsMargins(margins);
+      }
+    }
     popup->setFixedWidth(popupWidth);
     popup->adjustSize();
-    const int popupHeight = std::max(popup->sizeHint().height(), 36);
+    if (popup->layout()) popup->layout()->activate();
+    const int popupHeight = std::max(neededHeight(popup, popupWidth), 36);
     popup->resize(popupWidth, popupHeight);
     popup->move(std::max(8, host->width() - popupWidth - 12), y);
     popup->raise();
@@ -10203,7 +10222,14 @@ void MainWindow::placeOverlays() {
     // up as empty bands above and below the list.
     genPage->layout()->activate();
     toolPopup->layout()->activate();
-    const int others = toolPopup->sizeHint().height() - genScroll->height();
+    if (QLayout* layout = toolPopup->layout()) {
+      QMargins margins = layout->contentsMargins();
+      if (margins.bottom() < 14) {
+        margins.setBottom(14);
+        layout->setContentsMargins(margins);
+      }
+    }
+    const int others = neededHeight(toolPopup, 280) - genScroll->height();
     const int room = host->height() - y - 24 - others;
     genScroll->setFixedHeight(std::clamp(content, std::min(content, 140), std::max(140, room)));
     genPage->layout()->activate();
