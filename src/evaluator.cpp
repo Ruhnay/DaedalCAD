@@ -27,6 +27,7 @@
 #include <atomic>
 #include <exception>
 #include <future>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -5392,6 +5393,64 @@ Manifold sweptOut(const Manifold& inside, int axis, bool plus, double reach) {
   return toZ(swept, true);
 }
 
+// The solid shrunk by `ball` all round: the points where the whole ball still fits inside it.
+//
+// A convex solid (a box, cylinder, cone, ball or dome) is done the quick way: the ball fits wherever
+// all its corners fit, so it is the overlap of the solid moved back by each corner (66 copies for
+// the wall's ball), which is exact for a convex solid and many times faster. Anything else goes the
+// library's way, one hull per triangle, which is slow for a finely curved part but exact for any
+// shape (a corners-only test could slip across a gap narrower than the ball's corners).
+//
+// The last few results are kept: changing which sides are open, or anything after the shell, does
+// not shrink the same solid again.
+Manifold shrunkBy(const Manifold& solid, const Manifold& ball, double wall) {
+  // The same solid and wall: what it is made of, in full (the cache is only a few entries).
+  const manifold::MeshGL mesh = solid.GetMeshGL();
+  uint64_t hash = 1469598103934665603ull;
+  auto mix = [&hash](const void* data, size_t bytes) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < bytes; ++i) {
+      hash ^= p[i];
+      hash *= 1099511628211ull;
+    }
+  };
+  mix(mesh.vertProperties.data(), mesh.vertProperties.size() * sizeof(float));
+  mix(mesh.triVerts.data(), mesh.triVerts.size() * sizeof(uint32_t));
+  mix(&wall, sizeof(wall));
+  struct Shrunk {
+    uint64_t hash;
+    size_t verts;
+    size_t tris;
+    Manifold inner;
+  };
+  static std::mutex cacheMutex;
+  static std::deque<Shrunk> recent;
+  {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    for (const Shrunk& entry : recent)
+      if (entry.hash == hash && entry.verts == mesh.vertProperties.size() && entry.tris == mesh.triVerts.size()) return entry.inner;
+  }
+  Manifold inner;
+  bool done = false;
+  const double hull = solid.Hull().Volume();
+  if (hull - solid.Volume() <= 1e-6 * std::max(1.0, hull)) {
+    const manifold::MeshGL corners = ball.GetMeshGL();
+    std::vector<Manifold> copies;
+    copies.reserve(corners.NumVert());
+    for (size_t i = 0; i < corners.NumVert(); ++i) {
+      const float* corner = &corners.vertProperties[i * corners.numProp];
+      copies.push_back(solid.Translate(vec3(-corner[0], -corner[1], -corner[2])));
+    }
+    inner = Manifold::BatchBoolean(copies, manifold::OpType::Intersect);
+    done = healthy(inner);  // empty is a fine answer too: the wall is as thick as the part
+  }
+  if (!done) inner = solid.MinkowskiDifference(ball);
+  std::lock_guard<std::mutex> lock(cacheMutex);
+  recent.push_front({hash, mesh.vertProperties.size(), mesh.triVerts.size(), inner});
+  while (recent.size() > 6) recent.pop_back();
+  return inner;
+}
+
 // Hollow: the solid less itself shrunk by the wall all round (a Minkowski difference with a ball),
 // at the part's real size, so walls are the same thickness however it is stretched. An open side
 // also cuts away the wall between the inside and that side (sweptOut).
@@ -5403,7 +5462,7 @@ Manifold applyShell(Manifold solid, double wall, int open, const double scale[3]
   // exact; between its corners it falls short by at most 2 %.
   const int segs = 16;
   const Manifold ball = Manifold::Sphere(wall, segs);
-  Manifold inner = real.MinkowskiDifference(ball);
+  Manifold inner = shrunkBy(real, ball, wall);
   if (!healthy(inner) || inner.IsEmpty() || inner.Volume() < 1e-6) {
     note(warning, QStringLiteral("The wall is as thick as the part, so there is nothing to hollow out."));
     return solid;
