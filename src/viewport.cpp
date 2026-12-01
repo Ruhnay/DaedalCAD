@@ -254,6 +254,14 @@ QMatrix4x4 gizmoFrame(const QMatrix4x4& model, int tool) {
   return frame;
 }
 
+// The same, standing at `pivot` (the move arrows of several parts start from their shared box).
+QMatrix4x4 gizmoFrameAt(const QMatrix4x4& model, int tool, const QVector3D& pivot) {
+  if (tool != 0) return model;
+  QMatrix4x4 frame;
+  frame.translate(pivot);
+  return frame;
+}
+
 void addRod(std::vector<float>& out, const QVector3D& from, const QVector3D& to, float radius) {
   const QVector3D axis = to - from;
   const float len = axis.length();
@@ -470,6 +478,7 @@ Viewport::~Viewport() {
 
 void Viewport::setItems(std::vector<DrawItem> next, double plane) {
   items = std::move(next);
+  groupBoxKnown = false;
   // Pick indexes: let go of meshes no longer shown; start the big new ones building.
   {
     std::unordered_map<const CpuMesh*, PickEntry> kept;
@@ -819,11 +828,52 @@ constexpr float kSideHandlePx = 5.2f;
 constexpr float kSideRim = 1.3f;
 }  // namespace
 
-std::vector<Viewport::BoxHandle> Viewport::boxHandles(const DrawItem& item) const {
+bool Viewport::gizmoBox(GizmoBox* box) const {
+  const DrawItem* item = gizmoItem();
+  if (!item) return false;
+  if (!groupBoxKnown) {
+    // More than one part selected: one box around everything selected, as tight as the parts are.
+    groupBoxKnown = true;
+    groupBoxSet = false;
+    QSet<QString> ids;
+    QVector3D lo(1e9f, 1e9f, 1e9f);
+    QVector3D hi(-1e9f, -1e9f, -1e9f);
+    for (const DrawItem& candidate : items) {
+      if (!candidate.selected || meshOf(candidate.mesh).triangles <= 0) continue;
+      ids.insert(candidate.id);
+      QVector3D a;
+      QVector3D b;
+      if (!itemAabb(candidate, &a, &b)) continue;
+      for (int c = 0; c < 3; ++c) {
+        lo[c] = std::min(lo[c], a[c]);
+        hi[c] = std::max(hi[c], b[c]);
+      }
+    }
+    if (ids.size() > 1 && lo.x() <= hi.x()) {
+      groupBoxCache = GizmoBox{QMatrix4x4(), lo, hi, true};
+      groupBoxSet = true;
+    }
+  }
+  if (groupBoxSet) {
+    *box = groupBoxCache;
+    return true;
+  }
+  if (!meshBox(meshOf(item->mesh), &box->lo, &box->hi)) return false;
+  box->model = item->model;
+  box->group = false;
+  return true;
+}
+
+QVector3D Viewport::gizmoPivot(const DrawItem& item) const {
+  GizmoBox box;
+  if (tool == 0 && gizmoBox(&box) && box.group) return (box.lo + box.hi) * 0.5f;
+  return QVector3D(item.model(0, 3), item.model(1, 3), item.model(2, 3));
+}
+
+std::vector<Viewport::BoxHandle> Viewport::boxHandles(const GizmoBox& box) const {
   std::vector<BoxHandle> shown;
-  QVector3D lo;
-  QVector3D hi;
-  if (!meshBox(meshOf(item.mesh), &lo, &hi)) return shown;
+  const QVector3D lo = box.lo;
+  const QVector3D hi = box.hi;
   const QMatrix4x4 view = viewMatrix();
   struct Candidate {
     int index;
@@ -833,14 +883,14 @@ std::vector<Viewport::BoxHandle> Viewport::boxHandles(const DrawItem& item) cons
   std::vector<Candidate> corners;
   std::vector<Candidate> sides;
   for (int i = 0; i < 8; ++i) {
-    const QVector3D world = item.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
+    const QVector3D world = box.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
     corners.push_back({i, world, -view.map(world).z()});
   }
   const QVector3D mid = (lo + hi) * 0.5f;
   for (int i = 0; i < 6; ++i) {
     QVector3D face = mid;
     face[i / 2] = (i % 2) ? hi[i / 2] : lo[i / 2];
-    const QVector3D world = item.model.map(face);
+    const QVector3D world = box.model.map(face);
     sides.push_back({8 + i, world, -view.map(world).z()});
   }
   auto nearestFirst = [](const Candidate& a, const Candidate& b) { return a.depth < b.depth; };
@@ -874,16 +924,15 @@ std::vector<Viewport::BoxHandle> Viewport::boxHandles(const DrawItem& item) cons
   return shown;
 }
 
-float Viewport::gizmoArrowStart(const DrawItem& item, const QVector3D& pivot, const QVector3D& dir, float len) const {
-  QVector3D lo;
-  QVector3D hi;
-  if (!meshBox(meshOf(item.mesh), &lo, &hi)) return 0.f;
+float Viewport::gizmoArrowStart(const GizmoBox& box, const QVector3D& pivot, const QVector3D& dir, float len) const {
+  const QVector3D lo = box.lo;
+  const QVector3D hi = box.hi;
   float reach = 0.f;
   for (int i = 0; i < 8; ++i) {
-    const QVector3D corner = item.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
+    const QVector3D corner = box.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
     reach = std::max(reach, QVector3D::dotProduct(corner - pivot, dir));
   }
-  const std::vector<BoxHandle> handles = boxHandles(item);
+  const std::vector<BoxHandle> handles = boxHandles(box);
   // Past the box in space, and then further out until, as seen from here, the whole arrow keeps
   // clear of every handle. Looking almost along the arrow nothing helps: then it stays close by.
   const float first = reach + len * 0.15f;
@@ -1634,15 +1683,17 @@ const DrawItem* Viewport::gizmoItem() const {
 int Viewport::gizmoAxis(const QPointF& pos) const {
   const DrawItem* item = gizmoItem();
   if (!item || tool == 3 || tool == 9) return -1;
-  const QVector3D pivot(item->model(0, 3), item->model(1, 3), item->model(2, 3));
+  const QVector3D pivot = gizmoPivot(*item);
   const float len = gizmoLength(pivot);
+  GizmoBox box;
+  if (!gizmoBox(&box)) return -1;
   int best = -1;
   float bestDist = 16.f;
   for (int axisIndex = 0; axisIndex < 3; ++axisIndex) {
     QVector3D dir;
     QVector3D u;
     QVector3D v;
-    axisBasis(gizmoFrame(item->model, tool), pivot, axisIndex, &dir, &u, &v);
+    axisBasis(gizmoFrameAt(item->model, tool, pivot), pivot, axisIndex, &dir, &u, &v);
     if (tool == 1) {
       // The distance to the ring as drawn (its arc and arrow head), along short pieces, so every
       // point of the line can be grabbed however large the ring is on screen.
@@ -1671,7 +1722,7 @@ int Viewport::gizmoAxis(const QPointF& pos) const {
         previous = next;
       }
     } else {
-      const float start = gizmoArrowStart(*item, pivot, dir, len);
+      const float start = gizmoArrowStart(box, pivot, dir, len);
       const QPointF origin = toScreen(pivot + dir * start);
       const QPointF tip = toScreen(pivot + dir * (start + len));
       const QPointF ab = tip - origin;
@@ -2266,9 +2317,11 @@ int Viewport::boxHandleAt(const QPointF& pos) const {
   const DrawItem* item = gizmoItem();
   if (!item) return -1;
   // Only the handles that are shown, each as far out as it is drawn (and a little more).
+  GizmoBox box;
+  if (!gizmoBox(&box)) return -1;
   int best = -1;
   float bestDist = 1e9f;
-  for (const BoxHandle& handle : boxHandles(*item)) {
+  for (const BoxHandle& handle : boxHandles(box)) {
     const float dist = static_cast<float>(std::hypot(pos.x() - handle.screen.x(), pos.y() - handle.screen.y()));
     if (dist <= handle.reach && dist < bestDist) {
       bestDist = dist;
@@ -2485,8 +2538,11 @@ void Viewport::paintGL() {
     glUniformMatrix4fv(glGetUniformLocation(lineProgram, "uMvp"), 1, GL_FALSE, vp.constData());
     const int links[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
                               {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    // Each selected part keeps a thin outline of its own; the box with the handles goes around them all.
+    GizmoBox shared;
+    const bool sharedBox = gizmoBox(&shared) && shared.group;
     for (const DrawItem& item : items) {
-      if (!item.selected || (item.gizmo && alignBoxes.empty()) || meshOf(item.mesh).triangles <= 0) continue;
+      if (!item.selected || (item.gizmo && alignBoxes.empty() && !sharedBox) || meshOf(item.mesh).triangles <= 0) continue;
       QVector3D lo;
       QVector3D hi;
       if (!meshBox(meshOf(item.mesh), &lo, &hi)) continue;
@@ -2496,21 +2552,23 @@ void Viewport::paintGL() {
                                         (index & 4) ? hi.z() : lo.z()));
       };
       const QVector3D pivot = item.model.map((lo + hi) * 0.5f);
-      const float edgeRadius = worldPerPixel(pivot) * 1.4f;
+      const float edgeRadius = worldPerPixel(pivot) * (sharedBox ? 0.8f : 1.4f);
       std::vector<float> edges;
       edges.reserve(12 * 18);
       for (const auto& link : links) addRod(edges, cornerOf(link[0]), cornerOf(link[1]), edgeRadius);
       if (edges.empty()) continue;
       glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(edges.size() * sizeof(float)), edges.data(), GL_DYNAMIC_DRAW);
-      glUniform3f(lineColor, 0.20f, 0.86f, 0.96f);
+      if (sharedBox) glUniform3f(lineColor, 0.16f, 0.55f, 0.62f);
+      else glUniform3f(lineColor, 0.20f, 0.86f, 0.96f);
       glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(edges.size() / 3));
     }
     glEnable(GL_CULL_FACE);
     glEnable(GL_DEPTH_TEST);
   }
   // While aligning nothing can be dragged, so the move handles are hidden.
-  if (gizmo && tool != 3 && tool != 4 && tool != 9 && alignBoxes.empty()) {
-    const QVector3D pivot(gizmo->model(0, 3), gizmo->model(1, 3), gizmo->model(2, 3));
+  GizmoBox gbox;
+  if (gizmo && tool != 3 && tool != 4 && tool != 9 && alignBoxes.empty() && gizmoBox(&gbox)) {
+    const QVector3D pivot = gizmoPivot(*gizmo);
     const float len = gizmoLength(pivot);
     const int hot = dragging ? axis : hoverAxis;
     const float colors[3][3] = {{0.93f, 0.33f, 0.26f}, {0.42f, 0.82f, 0.36f}, {0.32f, 0.58f, 0.95f}};
@@ -2520,12 +2578,12 @@ void Viewport::paintGL() {
     glBindBuffer(GL_ARRAY_BUFFER, gizmoVbo);
     glUseProgram(lineProgram);
     glUniformMatrix4fv(glGetUniformLocation(lineProgram, "uMvp"), 1, GL_FALSE, vp.constData());
-    QVector3D boxLo;
-    QVector3D boxHi;
-    if (meshBox(meshOf(gizmo->mesh), &boxLo, &boxHi)) {
+    {
+      const QVector3D boxLo = gbox.lo;
+      const QVector3D boxHi = gbox.hi;
       auto cornerOf = [&](int index) {
-        return gizmo->model.map(QVector3D((index & 1) ? boxHi.x() : boxLo.x(), (index & 2) ? boxHi.y() : boxLo.y(),
-                                           (index & 4) ? boxHi.z() : boxLo.z()));
+        return gbox.model.map(QVector3D((index & 1) ? boxHi.x() : boxLo.x(), (index & 2) ? boxHi.y() : boxLo.y(),
+                                         (index & 4) ? boxHi.z() : boxLo.z()));
       };
       std::vector<float> edges;
       const int links[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
@@ -2551,7 +2609,7 @@ void Viewport::paintGL() {
       QVector3D dir;
       QVector3D u;
       QVector3D v;
-      axisBasis(gizmoFrame(gizmo->model, tool), pivot, axisIndex, &dir, &u, &v);
+      axisBasis(gizmoFrameAt(gizmo->model, tool, pivot), pivot, axisIndex, &dir, &u, &v);
       std::vector<float> tris;
       const bool active = axisIndex == hot;
       const float scale = active ? 1.18f : 1.f;
@@ -2562,7 +2620,7 @@ void Viewport::paintGL() {
         // Under the mouse the ring only gets lighter (below); it keeps its size.
         addRing(tris, pivot, u, v, gizmoRingRadius(*gizmo, pivot, u, v, len), len * 0.02f, true);
       } else {
-        const QVector3D start = pivot + dir * gizmoArrowStart(*gizmo, pivot, dir, len);
+        const QVector3D start = pivot + dir * gizmoArrowStart(gbox, pivot, dir, len);
         addArrow(tris, start, start + dir * len * scale);
       }
       if (tris.empty()) continue;
@@ -2608,7 +2666,7 @@ void Viewport::paintGL() {
       };
       // Sized in pixels where each one is, and only the ones that do not overlap (boxHandles); the
       // far ones first so the near ones are drawn over them.
-      const std::vector<BoxHandle> shown = boxHandles(*gizmo);
+      const std::vector<BoxHandle> shown = boxHandles(gbox);
       for (auto it = shown.rbegin(); it != shown.rend(); ++it)
         if (it->index >= 8) drawHandle(it->world, worldPerPixel(it->world) * kSideHandlePx, it->index, true);
       for (auto it = shown.rbegin(); it != shown.rend(); ++it)
@@ -2771,12 +2829,15 @@ void Viewport::paintGL() {
   // so the current length, width and height can be read before changing them.
   const bool resizing = liveScaleDimensions && scaleHandle >= 0;
   const int shownHandle = resizing ? scaleHandle : (!dragging && hoverHandle >= 0 ? hoverHandle : -1);
-  if (gizmo && shownHandle >= 0) {
-    QVector3D boxLo;
-    QVector3D boxHi;
-    if (meshBox(meshOf(gizmo->mesh), &boxLo, &boxHi)) {
+  GizmoBox labelBox;
+  if (gizmo && shownHandle >= 0 && gizmoBox(&labelBox)) {
+    const QVector3D boxLo = labelBox.lo;
+    const QVector3D boxHi = labelBox.hi;
+    {
       double shownDimensions[3] = {liveDimensions[0], liveDimensions[1], liveDimensions[2]};
-      if (!resizing) {
+      if (!resizing && labelBox.group) {
+        for (int c = 0; c < 3; ++c) shownDimensions[c] = std::abs(boxHi[c] - boxLo[c]);
+      } else if (!resizing) {
         double pos[3];
         double rot[3];
         double scale[3];
@@ -2823,13 +2884,13 @@ void Viewport::paintGL() {
         painter.restore();
       };
       if (shownHandle < 8) {
-        const QPointF anchor = toScreen(gizmo->model.map(localPointForHandle(shownHandle)));
+        const QPointF anchor = toScreen(labelBox.model.map(localPointForHandle(shownHandle)));
         drawDimension(0, anchor, shownDimensions[0], QPointF(10, -25));
         drawDimension(1, anchor, shownDimensions[1], QPointF(10, 0));
         drawDimension(2, anchor, shownDimensions[2], QPointF(10, 25));
       } else {
         const int changedAxis = (shownHandle - 8) / 2;
-        const QPointF anchor = toScreen(gizmo->model.map(localPointForHandle(shownHandle)));
+        const QPointF anchor = toScreen(labelBox.model.map(localPointForHandle(shownHandle)));
         const QPointF offset = changedAxis == 0 ? QPointF(12, -22) : changedAxis == 1 ? QPointF(12, -8) : QPointF(12, 8);
         drawDimension(changedAxis, anchor, shownDimensions[changedAxis], offset);
       }
@@ -3094,10 +3155,13 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     }
   }
   if (!item) return;
+  groupScale = false;
   if (box >= 0) {
-    QVector3D lo;
-    QVector3D hi;
-    if (!meshBox(meshOf(item->mesh), &lo, &hi)) return;
+    GizmoBox handleBox;
+    if (!gizmoBox(&handleBox)) return;
+    const QVector3D lo = handleBox.lo;
+    const QVector3D hi = handleBox.hi;
+    groupScale = handleBox.group;
     scaleDrag = true;
     scaleLo = lo;
     scaleHi = hi;
@@ -3109,6 +3173,9 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     if (box < 8) {
       scaleGrab = corner(box);
       scaleFix = corner(box ^ 7);
+      // Several parts: sized from the opposite corner but at the bottom, so they keep standing
+      // where they stood (one part does the same below, by its lowest point).
+      if (groupScale) scaleFix.setZ(lo.z());
     } else {
       const int axisIndex = (box - 8) / 2;
       const bool positive = (box - 8) % 2 == 1;
@@ -3139,6 +3206,7 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
   dragId = item->id;
   dragParent = item->parentWorld;
   dragPivot = QVector3D(item->model(0, 3), item->model(1, 3), item->model(2, 3));
+  dragLine = gizmoPivot(*item);
   if (!itemAabb(*item, &dragMin, &dragMax)) {
     dragMin = dragPivot;
     dragMax = dragPivot;
@@ -3172,7 +3240,12 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     startRot[i] = rot[i];
     startScale[i] = scale[i];
   }
-  if (scaleDrag) {
+  if (scaleDrag && groupScale) {
+    for (int c = 0; c < 3; ++c) {
+      scaleBaseExtents[c] = std::abs(scaleHi[c] - scaleLo[c]);
+      liveDimensions[c] = scaleBaseExtents[c];
+    }
+  } else if (scaleDrag) {
     QVector3D lo;
     QVector3D hi;
     if (meshBox(meshOf(item->mesh), &lo, &hi)) {
@@ -3189,7 +3262,7 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
   QVector3D origin;
   QVector3D dir;
   cameraRay(event->position(), &origin, &dir);
-  if (!freeArmed && !scaleDrag) dragParam = axisParam(origin, dir, dragPivot, dragAxis);
+  if (!freeArmed && !scaleDrag) dragParam = axisParam(origin, dir, dragLine, dragAxis);
   if (tool == 1 && !scaleDrag) {
     const float denom = QVector3D::dotProduct(dir, dragAxis);
     if (std::abs(denom) > 1e-5f) {
@@ -3331,6 +3404,43 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
   double pos[3] = {startPos[0], startPos[1], startPos[2]};
   double rot[3] = {startRot[0], startRot[1], startRot[2]};
   double scale[3] = {startScale[0], startScale[1], startScale[2]};
+  if (scaleDrag && groupScale) {
+    // Several parts: the shared box (in plate space) is sized away from the fixed point, along the
+    // line to the handle grabbed, and every part goes along (MainWindow, groupScaled).
+    const QVector3D span = scaleGrab - scaleFix;
+    const float len2 = span.lengthSquared();
+    if (len2 < 1e-8f) return;
+    float factor = 1.0f;
+    const float dirLen2 = dir.lengthSquared();
+    if (dirLen2 > 1e-8f) {
+      const QVector3D fromFixed = origin - scaleFix;
+      const float b = QVector3D::dotProduct(dir, span);
+      const float d = QVector3D::dotProduct(dir, fromFixed);
+      const float e = QVector3D::dotProduct(span, fromFixed);
+      const float denom = dirLen2 * len2 - b * b;
+      factor = std::abs(denom) > 1e-8f ? (dirLen2 * e - b * d) / denom : e / len2;
+    }
+    factor = std::max(0.05f, factor);
+    // Snapped by the box's length (a corner) or by the side being pulled.
+    const int snapAxis = scaleHandle < 8 ? 0 : (scaleHandle - 8) / 2;
+    const double spanA = scaleBaseExtents[snapAxis];
+    if (snapOn && spanA > 1e-4) {
+      double snapped = std::round((spanA * factor) / snap) * snap;
+      if (snapped < snap) snapped = snap;
+      factor = static_cast<float>(snapped / spanA);
+    }
+    QVector3D factors(1, 1, 1);
+    if (scaleHandle < 8) factors = QVector3D(factor, factor, factor);
+    else factors[snapAxis] = factor;
+    for (int c = 0; c < 3; ++c) liveDimensions[c] = scaleBaseExtents[c] * factors[c];
+    if (!dragAnnounced) {
+      dragAnnounced = true;
+      emit moveDragStarted();
+    }
+    emit groupScaled(scaleFix, factors);
+    update();
+    return;
+  }
   if (scaleDrag) {
     auto placed = [](const double at[3], const double rot[3], const double sc[3], const QVector3D& p) {
       const QQuaternion q = QQuaternion::fromAxisAndAngle(0, 0, 1, rot[2]) * QQuaternion::fromAxisAndAngle(0, 1, 0, rot[1]) *
@@ -3425,7 +3535,8 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
     pos[2] = local.z();
     freeDrag = true;
   } else if (tool == 0) {
-    const float param = axisParam(origin, dir, dragPivot, dragAxis);
+    // Measured along the arrow as drawn (it starts from the shared box with several parts).
+    const float param = axisParam(origin, dir, dragLine, dragAxis);
     QVector3D world = dragPivot + dragAxis * (param - dragParam);
     if (snapOn) {
       // Only along the arrow: the other two stay exactly where they were.
@@ -3513,6 +3624,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event) {
   freeArmed = false;
   freeDrag = false;
   scaleDrag = false;
+  groupScale = false;
   focusDragging = false;
   liveScaleDimensions = false;
   axis = -1;

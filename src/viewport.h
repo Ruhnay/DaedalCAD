@@ -98,6 +98,9 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   void worldFacePicked(const QString& id, QVector3D centre, QVector3D normal);
   // A part has started moving or changing size under the mouse (sent once per drag).
   void moveDragStarted();
+  // Several parts selected and their shared box resized: every selected part is sized by `factors`
+  // (along X, Y and Z of the plate) away from `fixed`, the point of the box that stays put.
+  void groupScaled(QVector3D fixed, QVector3D factors);
   // A left double-click on a part (sent once the button is up again).
   void doubleClicked(const QString& id);
 
@@ -175,10 +178,24 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     QPointF screen;
     float reach;      // how far from its centre it can be grabbed, in pixels
   };
-  std::vector<BoxHandle> boxHandles(const DrawItem& item) const;
+  // The box the resize handles sit on: the selected part's own box (in its frame, `model`), or with
+  // several parts selected one box around all of them, lined up with the plate (group).
+  struct GizmoBox {
+    QMatrix4x4 model;
+    QVector3D lo;
+    QVector3D hi;
+    bool group = false;
+  };
+  bool gizmoBox(GizmoBox* box) const;
+  // Where the move arrows start: the middle of that shared box with several parts selected.
+  QVector3D gizmoPivot(const DrawItem& item) const;
+  std::vector<BoxHandle> boxHandles(const GizmoBox& box) const;
+  mutable bool groupBoxKnown = false;  // the shared box, worked out once per new picture
+  mutable bool groupBoxSet = false;
+  mutable GizmoBox groupBoxCache;
   // Where the move arrow along `dir` starts: just past the part's box, so it never covers the
   // resize handles.
-  float gizmoArrowStart(const DrawItem& item, const QVector3D& pivot, const QVector3D& dir, float len) const;
+  float gizmoArrowStart(const GizmoBox& box, const QVector3D& pivot, const QVector3D& dir, float len) const;
   // The radius of a rotate ring in the plane of u and v: around the part's box, for the same reason.
   float gizmoRingRadius(const DrawItem& item, const QVector3D& pivot, const QVector3D& u, const QVector3D& v, float len) const;
   void paintRotateDisk(QPainter& painter) const;
@@ -313,6 +330,8 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   bool dragAnnounced = false;  // moveDragStarted sent for this drag
   bool spaceHeld = false;  // Space is down with the cursor over the view: left drags pan
   bool scaleDrag = false;
+  bool groupScale = false;  // the shared box of several parts is being resized (in plate space)
+  QVector3D dragLine;       // the move arrow's line passes here (dragPivot, or the shared box's middle)
   int axis = -1;
   int hoverAxis = -1;
   int scaleHandle = -1;

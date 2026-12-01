@@ -2036,6 +2036,39 @@ void MainWindow::buildUi() {
     loadInspector();
   });
 
+  // Several parts selected and their shared box resized: each part is sized and moved away from the
+  // point that stays, so the box grows on the side pulled and the parts keep their places in it.
+  connect(view, &Viewport::groupScaled, this, [this](QVector3D fixed, QVector3D factors) {
+    if (multiTransformStart.empty()) return;
+    const double zero[3] = {0, 0, 0};
+    const double one[3] = {1, 1, 1};
+    for (const MultiTransformStart& start : multiTransformStart) {
+      Node* node = doc.find(start.id);
+      if (!node) continue;
+      // Its place is in the frame of what it sits in (the plate, for a part on it).
+      const QVector3D at = alignmentParentWorldMatrix(doc, *node).inverted().map(fixed);
+      for (int axis = 0; axis < 3; ++axis) {
+        node->pos[axis] = at[axis] + (start.pos[axis] - at[axis]) * factors[axis];
+        node->rot[axis] = start.rot[axis];
+      }
+      // Its own axes take the stretch of the plate axes they point along: exact for a part that is
+      // square to the plate (or for a corner handle, which sizes all three alike); a part turned at
+      // an angle is stretched as near as its own length, width and height can.
+      const QMatrix4x4 turn = placementMatrix(zero, start.rot, zero, one);
+      for (int own = 0; own < 3; ++own) {
+        double stretch = 0;
+        for (int plate = 0; plate < 3; ++plate) {
+          const double share = turn(plate, own);
+          stretch += share * share * factors[plate];
+        }
+        node->scale[own] = start.scale[own] * stretch;
+      }
+      tidyPlacement(*node);
+    }
+    refreshScene(true);
+    loadInspector();
+  });
+
   // Moving or sizing a part by hand: whatever other tool or panel was open closes, and Move is on.
   connect(view, &Viewport::moveDragStarted, this, [this] {
     const bool popupOpen = (alignPopup && alignPopup->isVisible()) || (repeatPopup && repeatPopup->isVisible()) ||
