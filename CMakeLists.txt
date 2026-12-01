@@ -361,6 +361,14 @@ if(DAEDALCAD_FILLET_TESTS)
   add_test(NAME group_speed COMMAND group_speed_test)
   set_tests_properties(group_speed PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+  # Hollow with open sides: the opening takes only the wall between the inside and that side.
+  add_executable(hollow_test test/hollow_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+  target_include_directories(hollow_test PRIVATE src)
+  target_link_libraries(hollow_test PRIVATE manifold Qt6::Widgets)
+  add_test(NAME hollow COMMAND hollow_test)
+  set_tests_properties(hollow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
   # Assembly mode's parts: membership through groups, and parts following group, ungroup and copies.
   add_executable(parts_test test/parts_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
                  src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)

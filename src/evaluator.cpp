@@ -5347,10 +5347,54 @@ Manifold applyEdgeBeta(Manifold solid, const Node& node, QString* warning) {
   return healthy(rounded) ? exportReady(rounded) : solid;
 }
 
+// The inside pushed out through an open side: everything between it and that side, seen along
+// the axis (each point of the inside swept straight out to past `reach`, the solid's far end on
+// that axis). Only wall that lies between the inside and the side goes: a narrowing part (a dome,
+// say) keeps its side wall.
+Manifold sweptOut(const Manifold& inside, int axis, bool plus, double reach) {
+  const manifold::Box box = inside.BoundingBox();
+  const double start = plus ? box.min[axis] : box.max[axis];
+  const double length = std::abs(reach - start) + 2.0;
+  // A convex inside (a box, cylinder, dome or ball shrunk by the wall) is swept exactly: the hull
+  // of it and a copy of it moved out past the side.
+  const double hull = inside.Hull().Volume();
+  if (hull - inside.Volume() <= 1e-6 * std::max(1.0, hull)) {
+    vec3 shift(0, 0, 0);
+    shift[axis] = plus ? length : -length;
+    const Manifold swept = Manifold::Hull({inside, inside.Translate(shift)});
+    if (healthy(swept) && !swept.IsEmpty()) return swept;
+  }
+  // Otherwise: thin slices of the inside, each pushed straight out through the side. Together they
+  // cover all the wall between the inside and the side (short of a slice's spacing where the inside
+  // is thinner than that), and never more.
+  auto toZ = [axis](const Manifold& m, bool back) {
+    if (axis == 2) return m;
+    if (axis == 0) return m.Rotate(0, back ? 90 : -90, 0);  // +X onto +Z (and back)
+    return m.Rotate(back ? -90 : 90, 0, 0);                  // +Y onto +Z (and back)
+  };
+  // Rotating +X or +Y onto +Z keeps "plus" pointing up.
+  const Manifold turned = toZ(inside, false);
+  const manifold::Box tb = turned.BoundingBox();
+  const double top = plus ? tb.min.z + length + 1.0 : tb.max.z;
+  const double bottom = plus ? tb.min.z : tb.max.z - length - 1.0;
+  const int levels = 48;
+  std::vector<Manifold> pieces;
+  for (int level = 0; level <= levels; ++level) {
+    const double z = tb.min.z + (tb.max.z - tb.min.z) * (level + 0.5) / (levels + 1);
+    const CrossSection slice = turned.Slice(z);
+    if (slice.IsEmpty()) continue;
+    const double from = plus ? z : bottom;
+    const double to = plus ? top : z;
+    pieces.push_back(Manifold::Extrude(slice.ToPolygons(), to - from).Translate(vec3(0, 0, from)));
+  }
+  if (pieces.empty()) return inside;
+  Manifold swept = Manifold::BatchBoolean(pieces, manifold::OpType::Add) + turned;
+  return toZ(swept, true);
+}
+
 // Hollow: the solid less itself shrunk by the wall all round (a Minkowski difference with a ball),
 // at the part's real size, so walls are the same thickness however it is stretched. An open side
-// also cuts away the wall over the inside, seen along that axis: the inside's outline, from its
-// middle out through that side.
+// also cuts away the wall between the inside and that side (sweptOut).
 Manifold applyShell(Manifold solid, double wall, int open, const double scale[3], QString* warning) {
   if (!(wall > 0.01) || !healthy(solid)) return solid;
   const vec3 s(std::max(1e-4, std::abs(scale[0])), std::max(1e-4, std::abs(scale[1])), std::max(1e-4, std::abs(scale[2])));
@@ -5364,30 +5408,16 @@ Manifold applyShell(Manifold solid, double wall, int open, const double scale[3]
     note(warning, QStringLiteral("The wall is as thick as the part, so there is nothing to hollow out."));
     return solid;
   }
-  // Each opening is the outline of the inside plus the openings before it, so two open sides
-  // that meet leave no bar of wall along their shared edge.
+  // Each opening sweeps the inside plus the openings before it, so two open sides that meet leave
+  // no bar of wall along their shared edge.
+  const manifold::Box outer = real.BoundingBox();
   Manifold cut = inner;
   for (int bit = 0; bit < 6; ++bit) {
     if (!(open & (1 << bit))) continue;
     const int axis = bit / 2;
     const bool plus = bit % 2 == 1;
-    // Turn the axis onto Z, take the inside's outline seen along it, extrude it from the inside's
-    // middle past that side, and turn it back.
-    auto toZ = [axis](const Manifold& m, bool back) {
-      if (axis == 2) return m;
-      if (axis == 0) return m.Rotate(0, back ? 90 : -90, 0);  // +X onto +Z (and back)
-      return m.Rotate(back ? -90 : 90, 0, 0);                  // +Y onto +Z (and back)
-    };
-    const Manifold turned = toZ(cut, false);
-    const manifold::Box tb = toZ(inner, false).BoundingBox();
-    const manifold::Box solidTurned = toZ(real, false).BoundingBox();
-    const CrossSection outline(turned.Project(), CrossSection::FillRule::Positive);
-    if (outline.IsEmpty()) continue;
-    const double mid = (tb.min.z + tb.max.z) * 0.5;
-    const double from = plus ? mid : solidTurned.min.z - 1;
-    const double to = plus ? solidTurned.max.z + 1 : mid;
-    Manifold chimney = Manifold::Extrude(outline.ToPolygons(), to - from).Translate(vec3(0, 0, from));
-    cut = cut + toZ(chimney, true);
+    const Manifold swept = sweptOut(cut, axis, plus, plus ? outer.max[axis] + 1.0 : outer.min[axis] - 1.0);
+    if (healthy(swept) && !swept.IsEmpty()) cut = cut + swept;
   }
   Manifold shell = real - cut;
   if (!healthy(shell) || shell.IsEmpty()) {
