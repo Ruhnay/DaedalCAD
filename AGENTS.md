@@ -15,13 +15,13 @@ what is technically complete.
 
 ## Rules
 
-- **Version:** stays **0.9.9.2** (`project(DaedalCAD VERSION …)` in `CMakeLists.txt`) until the
+- **Version:** stays **0.9.9.3** (`project(DaedalCAD VERSION …)` in `CMakeLists.txt`) until the
   owner says otherwise. Do not bump it as part of a change. When a new version branch is made, set
   the version to match the branch name in the same step.
 - **Do not mention other CAD applications, aside from TinkerCAD**, anywhere: code, comments, docs,
   commit messages.
 - **Branches:** `main` is pinned at the last finished state; do not commit to it. Work happens on
-  the `0.9.9.2` branch, until the owner says otherwise.
+  the `0.9.9.3` branch, until the owner says otherwise.
 - **Commits** go to that branch in small, focused steps, each with a clear message saying what
   changed and why. Sign them if your setup can (the owner wants them shown as Verified on GitHub).
   No attribution or session-link lines (such as Co-Authored-By): the author already shows who made it.
