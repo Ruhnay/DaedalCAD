@@ -162,7 +162,20 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   QStringList marqueeIds(const QRectF& rect, bool crossing) const;
   const DrawItem* gizmoItem() const;
   void rebuildGrid();
+  // How many mm one screen pixel covers at `at`: handles and box lines are sized in pixels with it,
+  // so they look the same at any zoom.
+  float worldPerPixel(const QVector3D& at) const;
   float gizmoLength(const QVector3D& pivot) const;
+  // The resize handles of the selected part's box that are shown and can be grabbed: corners first,
+  // then the side handles, the nearer ones first, leaving out any that would overlap one already
+  // shown (a small part, or one seen edge-on). The handle being dragged always stays.
+  struct BoxHandle {
+    int index;        // 0-7 corners, 8-13 sides (-X, +X, -Y, +Y, -Z, +Z)
+    QVector3D world;
+    QPointF screen;
+    float reach;      // how far from its centre it can be grabbed, in pixels
+  };
+  std::vector<BoxHandle> boxHandles(const DrawItem& item) const;
   // Where the move arrow along `dir` starts: just past the part's box, so it never covers the
   // resize handles.
   float gizmoArrowStart(const DrawItem& item, const QVector3D& pivot, const QVector3D& dir, float len) const;
