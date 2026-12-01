@@ -8,8 +8,9 @@
 // Without --debug nothing is written, except when DaedalCAD crashes: then the lines kept in memory
 // go to the log after all, with crash-<time>.dmp and a message saying where (Windows).
 //
-// Folder: %LOCALAPPDATA%\DaedalCAD\logs on Windows, ~/.local/state/DaedalCAD/logs elsewhere. The
-// run before is kept as DaedalCAD-previous.log.
+// Folder: logs next to DaedalCAD.exe (for the installed copy %LOCALAPPDATA%\Programs\DaedalCAD\logs).
+// When that cannot be written: %LOCALAPPDATA%\DaedalCAD\logs on Windows, ~/.local/state/DaedalCAD/logs
+// elsewhere, and the temp folder last. The run before is kept as DaedalCAD-previous.log.
 
 #include <QString>
 

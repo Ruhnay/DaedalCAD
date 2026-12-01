@@ -6022,7 +6022,7 @@ void MainWindow::showHelp() {
        "quiet until the next one.<br><br>"
        "<b>When something goes wrong:</b> start DaedalCAD with <b>--debug</b> (add it after DaedalCAD.exe in a shortcut's Target, "
        "or in a command prompt) and it writes everything that happens while it starts to <b>DaedalCAD.log</b>: About → Open "
-       "log folder, on Windows %LOCALAPPDATA%\\DaedalCAD\\logs. If DaedalCAD crashes it saves a crash report there and says so, "
+       "log folder, the <b>logs</b> folder next to DaedalCAD.exe. If DaedalCAD crashes it saves a crash report there and says so, "
        "with or without --debug. Send those along when you report a problem."},
       {"generators", "Generators",
        "The <b>Generators</b> tab in the library makes parts from a few settings: a box with a lid that fits, Gridfinity bins and "

@@ -78,7 +78,8 @@ $junkFiles = @("*.pdb", "*.ilk", "*.exp", "*.lib", "*.iobj", "*.ipdb", "*_test.e
 foreach ($pattern in $junkFiles) {
   Get-ChildItem -Path $stage -Filter $pattern -Recurse -File -ErrorAction SilentlyContinue | Remove-Item -Force
 }
-foreach ($dir in @("CMakeFiles", "DaedalCAD.dir", "x64")) {
+# logs: DaedalCAD.log and crash reports from running this build (startuplog.h).
+foreach ($dir in @("CMakeFiles", "DaedalCAD.dir", "x64", "logs")) {
   $path = Join-Path $stage $dir
   if (Test-Path $path) { Remove-Item $path -Recurse -Force }
 }

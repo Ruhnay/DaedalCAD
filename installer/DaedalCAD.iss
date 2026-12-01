@@ -87,6 +87,8 @@ Filename: "{app}\DaedalCAD.exe"; Flags: nowait skipifnotsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\installed.ini"
+; DaedalCAD.log and crash reports, written next to DaedalCAD.exe
+Type: filesandordirs; Name: "{app}\logs"
 
 [Code]
 const

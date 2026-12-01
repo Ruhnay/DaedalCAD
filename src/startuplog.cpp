@@ -53,6 +53,7 @@ std::condition_variable& watchSignal() {
 std::FILE* file = nullptr;
 QString logFolder;
 QString logPath;
+QString programFolder;  // where DaedalCAD.exe is
 QElapsedTimer clock;
 bool enabledMode = false;  // started with --debug: the log is written as it goes
 // The lines so far, kept in memory either way: a crash writes them out even without --debug.
@@ -95,7 +96,11 @@ void writeLine(const QString& line) {
   writeRaw(stamped);
 }
 
-QString defaultFolder() {
+// Next to DaedalCAD.exe, where people look first. A copy that cannot write there (in a protected
+// folder) uses the user's own folder instead, and the temp folder as a last resort.
+QStringList folderChoices();
+
+QString userFolder() {
 #ifdef _WIN32
   const QString base = qEnvironmentVariable("LOCALAPPDATA");
   if (!base.isEmpty()) return QDir::cleanPath(base + QStringLiteral("/DaedalCAD/logs"));
@@ -118,7 +123,7 @@ std::FILE* openForWriting(const QString& path) {
 // DaedalCAD.log, keeping the one before as DaedalCAD-previous.log. When another DaedalCAD has it
 // open, this run writes its own file instead.
 bool openLog() {
-  for (const QString& candidate : {defaultFolder(), QDir::cleanPath(QDir::tempPath() + QStringLiteral("/DaedalCAD-logs"))}) {
+  for (const QString& candidate : folderChoices()) {
     if (!QDir().mkpath(candidate)) continue;
     const QString current = candidate + QStringLiteral("/DaedalCAD.log");
     const QString previous = candidate + QStringLiteral("/DaedalCAD-previous.log");
@@ -136,6 +141,14 @@ bool openLog() {
     }
   }
   return false;
+}
+
+QStringList folderChoices() {
+  QStringList choices;
+  if (!programFolder.isEmpty()) choices << QDir::cleanPath(programFolder + QStringLiteral("/logs"));
+  choices << userFolder() << QDir::cleanPath(QDir::tempPath() + QStringLiteral("/DaedalCAD-logs"));
+  choices.removeDuplicates();
+  return choices;
 }
 
 // A crash without --debug: the log is opened now, with everything kept in memory so far.
@@ -337,6 +350,14 @@ void watchForHang() {
 
 void begin(int argc, char** argv) {
   clock.start();
+#ifdef _WIN32
+  {
+    wchar_t exe[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) programFolder = QFileInfo(QString::fromWCharArray(exe)).absolutePath();
+  }
+#else
+  if (argc > 0) programFolder = QFileInfo(QFile::decodeName(argv[0])).absolutePath();
+#endif
   for (int i = 1; i < argc; ++i)
     if (qstrcmp(argv[i], "--debug") == 0 || qstrcmp(argv[i], "--debug-log") == 0) enabledMode = true;
   if (enabledMode) {
@@ -405,7 +426,14 @@ void end(int exitCode) {
   writeLine(QStringLiteral("Closed (exit code %1)").arg(exitCode));
 }
 
-QString folder() { return logFolder.isEmpty() ? defaultFolder() : logFolder; }
+QString folder() {
+  if (!logFolder.isEmpty()) return logFolder;
+  // Nothing written this run: where a log or crash report would be, or was before.
+  const QStringList choices = folderChoices();
+  for (const QString& choice : choices)
+    if (QFileInfo::exists(choice)) return choice;
+  return choices.first();
+}
 QString filePath() { return logPath; }
 bool enabled() { return enabledMode; }
 
