@@ -2069,6 +2069,42 @@ void MainWindow::buildUi() {
     loadInspector();
   });
 
+  // Several parts turned on a ring: each turns around the middle of their shared box, keeping its
+  // place among the others (rather than every part spinning where it stands).
+  connect(view, &Viewport::groupRotated, this, [this](QVector3D pivot, QVector3D axis, double degrees) {
+    if (multiTransformStart.empty()) return;
+    const double zero[3] = {0, 0, 0};
+    const double one[3] = {1, 1, 1};
+    for (const MultiTransformStart& start : multiTransformStart) {
+      Node* node = doc.find(start.id);
+      if (!node) continue;
+      // In the frame of what it sits in (the plate, for a part on it).
+      const QMatrix4x4 toParent = alignmentParentWorldMatrix(doc, *node).inverted();
+      const QVector3D at = toParent.map(pivot);
+      QVector3D around = toParent.mapVector(axis);
+      if (around.lengthSquared() < 1e-12f) continue;
+      around.normalize();
+      const QQuaternion turn = QQuaternion::fromAxisAndAngle(around, static_cast<float>(degrees));
+      const QVector3D from(static_cast<float>(start.pos[0]), static_cast<float>(start.pos[1]), static_cast<float>(start.pos[2]));
+      const QVector3D to = at + turn.rotatedVector(from - at);
+      QMatrix4x4 turned;
+      turned.rotate(turn);
+      turned = turned * placementMatrix(zero, start.rot, zero, one);
+      double ignoredPos[3];
+      double ignoredScale[3];
+      double rot[3];
+      decomposePlacementNear(turned, start.rot, ignoredPos, rot, ignoredScale);
+      for (int i = 0; i < 3; ++i) {
+        node->pos[i] = to[i];
+        node->rot[i] = rot[i];
+        node->scale[i] = start.scale[i];
+      }
+      tidyPlacement(*node);
+    }
+    refreshScene(true);
+    loadInspector();
+  });
+
   // Moving or sizing a part by hand: whatever other tool or panel was open closes, and Move is on.
   connect(view, &Viewport::moveDragStarted, this, [this] {
     const bool popupOpen = (alignPopup && alignPopup->isVisible()) || (repeatPopup && repeatPopup->isVisible()) ||

@@ -247,16 +247,10 @@ void axisBasis(const QMatrix4x4& model, const QVector3D& pivot, int axis, QVecto
 
 // The frame the gizmo's axes follow: the part's own for turning and sizing, but the bed's for
 // moving, so the move arrows always point along X, Y and Z however the part is turned.
-QMatrix4x4 gizmoFrame(const QMatrix4x4& model, int tool) {
-  if (tool != 0) return model;
-  QMatrix4x4 frame;
-  frame.translate(model(0, 3), model(1, 3), model(2, 3));
-  return frame;
-}
-
-// The same, standing at `pivot` (the move arrows of several parts start from their shared box).
-QMatrix4x4 gizmoFrameAt(const QMatrix4x4& model, int tool, const QVector3D& pivot) {
-  if (tool != 0) return model;
+// It stands at `pivot`: the part's own origin, or with several parts (group) the middle of their
+// shared box, where they also turn along the plate's axes.
+QMatrix4x4 gizmoFrameAt(const QMatrix4x4& model, int tool, const QVector3D& pivot, bool group) {
+  if (tool != 0 && !(group && tool == 1)) return model;
   QMatrix4x4 frame;
   frame.translate(pivot);
   return frame;
@@ -866,7 +860,7 @@ bool Viewport::gizmoBox(GizmoBox* box) const {
 
 QVector3D Viewport::gizmoPivot(const DrawItem& item) const {
   GizmoBox box;
-  if (tool == 0 && gizmoBox(&box) && box.group) return (box.lo + box.hi) * 0.5f;
+  if ((tool == 0 || tool == 1) && gizmoBox(&box) && box.group) return (box.lo + box.hi) * 0.5f;
   return QVector3D(item.model(0, 3), item.model(1, 3), item.model(2, 3));
 }
 
@@ -959,14 +953,14 @@ float Viewport::gizmoArrowStart(const GizmoBox& box, const QVector3D& pivot, con
   return first;
 }
 
-float Viewport::gizmoRingRadius(const DrawItem& item, const QVector3D& pivot, const QVector3D& u, const QVector3D& v,
+float Viewport::gizmoRingRadius(const GizmoBox& box, const QVector3D& pivot, const QVector3D& u, const QVector3D& v,
                                 float len) const {
-  QVector3D lo;
-  QVector3D hi;
+  const QVector3D lo = box.lo;
+  const QVector3D hi = box.hi;
   float reach = 0.f;
-  if (meshBox(meshOf(item.mesh), &lo, &hi)) {
+  {
     for (int i = 0; i < 8; ++i) {
-      const QVector3D corner = item.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
+      const QVector3D corner = box.model.map(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z()));
       const QVector3D d = corner - pivot;
       reach = std::max(reach, std::hypot(QVector3D::dotProduct(d, u), QVector3D::dotProduct(d, v)));
     }
@@ -1693,11 +1687,11 @@ int Viewport::gizmoAxis(const QPointF& pos) const {
     QVector3D dir;
     QVector3D u;
     QVector3D v;
-    axisBasis(gizmoFrameAt(item->model, tool, pivot), pivot, axisIndex, &dir, &u, &v);
+    axisBasis(gizmoFrameAt(item->model, tool, pivot, box.group), pivot, axisIndex, &dir, &u, &v);
     if (tool == 1) {
       // The distance to the ring as drawn (its arc and arrow head), along short pieces, so every
       // point of the line can be grabbed however large the ring is on screen.
-      const float ring = gizmoRingRadius(*item, pivot, u, v, len);
+      const float ring = gizmoRingRadius(box, pivot, u, v, len);
       const float sweep = 5.6f;
       const float start = -0.5f;
       const int pieces = 96;
@@ -2609,7 +2603,7 @@ void Viewport::paintGL() {
       QVector3D dir;
       QVector3D u;
       QVector3D v;
-      axisBasis(gizmoFrameAt(gizmo->model, tool, pivot), pivot, axisIndex, &dir, &u, &v);
+      axisBasis(gizmoFrameAt(gizmo->model, tool, pivot, gbox.group), pivot, axisIndex, &dir, &u, &v);
       std::vector<float> tris;
       const bool active = axisIndex == hot;
       const float scale = active ? 1.18f : 1.f;
@@ -2618,7 +2612,7 @@ void Viewport::paintGL() {
         // While turning, the disk shows the angle; the ring being turned stays, the others wait.
         if (dragging && !scaleDrag && !active) continue;
         // Under the mouse the ring only gets lighter (below); it keeps its size.
-        addRing(tris, pivot, u, v, gizmoRingRadius(*gizmo, pivot, u, v, len), len * 0.02f, true);
+        addRing(tris, pivot, u, v, gizmoRingRadius(gbox, pivot, u, v, len), len * 0.02f, true);
       } else {
         const QVector3D start = pivot + dir * gizmoArrowStart(gbox, pivot, dir, len);
         addArrow(tris, start, start + dir * len * scale);
@@ -3207,6 +3201,11 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
   dragParent = item->parentWorld;
   dragPivot = QVector3D(item->model(0, 3), item->model(1, 3), item->model(2, 3));
   dragLine = gizmoPivot(*item);
+  // Several parts on a rotate ring: they turn together around the middle of their shared box.
+  GizmoBox pressBox;
+  const bool havePressBox = gizmoBox(&pressBox);
+  groupRotate = tool == 1 && !scaleDrag && axis >= 0 && havePressBox && pressBox.group;
+  if (groupRotate) dragPivot = (pressBox.lo + pressBox.hi) * 0.5f;
   if (!itemAabb(*item, &dragMin, &dragMax)) {
     dragMin = dragPivot;
     dragMax = dragPivot;
@@ -3228,7 +3227,7 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     }
   } else if (!scaleDrag) {
     QVector3D local(axis == 0 ? 1.f : 0.f, axis == 1 ? 1.f : 0.f, axis == 2 ? 1.f : 0.f);
-    dragAxis = (gizmoFrame(item->model, tool).map(local) - dragPivot).normalized();
+    dragAxis = (gizmoFrameAt(item->model, tool, dragPivot, groupRotate).map(local) - dragPivot).normalized();
   }
   QMatrix4x4 localMatrix = item->parentWorld.inverted() * item->model;
   double pos[3];
@@ -3274,8 +3273,8 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     QVector3D axisDir;
     QVector3D u;
     QVector3D v;
-    axisBasis(item->model, dragPivot, axis, &axisDir, &u, &v);
-    rotateRadius = gizmoRingRadius(*item, dragPivot, u, v, gizmoLength(dragPivot));
+    axisBasis(gizmoFrameAt(item->model, tool, dragPivot, groupRotate), dragPivot, axis, &axisDir, &u, &v);
+    rotateRadius = havePressBox ? gizmoRingRadius(pressBox, dragPivot, u, v, gizmoLength(dragPivot)) : gizmoLength(dragPivot);
     rotateStartDir = dragHit - dragPivot;
     rotateStartDir -= dragAxis * QVector3D::dotProduct(rotateStartDir, dragAxis);
     rotateStartDir = rotateStartDir.lengthSquared() > 1e-8f ? rotateStartDir.normalized() : u;
@@ -3568,6 +3567,11 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
       angle = static_cast<float>(degrees * 3.14159265358979323846 / 180.0);
     }
     rotateDegrees = degrees;
+    if (groupRotate) {
+      emit groupRotated(dragPivot, dragAxis, degrees);
+      update();
+      return;
+    }
     QQuaternion qx = QQuaternion::fromAxisAndAngle(1, 0, 0, rot[0]);
     QQuaternion qy = QQuaternion::fromAxisAndAngle(0, 1, 0, rot[1]);
     QQuaternion qz = QQuaternion::fromAxisAndAngle(0, 0, 1, rot[2]);
@@ -3625,6 +3629,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event) {
   freeDrag = false;
   scaleDrag = false;
   groupScale = false;
+  groupRotate = false;
   focusDragging = false;
   liveScaleDimensions = false;
   axis = -1;

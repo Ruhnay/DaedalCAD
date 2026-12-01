@@ -101,6 +101,9 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   // Several parts selected and their shared box resized: every selected part is sized by `factors`
   // (along X, Y and Z of the plate) away from `fixed`, the point of the box that stays put.
   void groupScaled(QVector3D fixed, QVector3D factors);
+  // Several parts selected and turned on a ring: every selected part turns by `degrees` around
+  // `axis` (a plate axis) through `pivot`, the middle of their shared box.
+  void groupRotated(QVector3D pivot, QVector3D axis, double degrees);
   // A left double-click on a part (sent once the button is up again).
   void doubleClicked(const QString& id);
 
@@ -187,7 +190,8 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
     bool group = false;
   };
   bool gizmoBox(GizmoBox* box) const;
-  // Where the move arrows start: the middle of that shared box with several parts selected.
+  // Where the move arrows and the rotate rings are: the middle of that shared box with several parts
+  // selected (their axes then follow the plate).
   QVector3D gizmoPivot(const DrawItem& item) const;
   std::vector<BoxHandle> boxHandles(const GizmoBox& box) const;
   mutable bool groupBoxKnown = false;  // the shared box, worked out once per new picture
@@ -197,7 +201,7 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   // resize handles.
   float gizmoArrowStart(const GizmoBox& box, const QVector3D& pivot, const QVector3D& dir, float len) const;
   // The radius of a rotate ring in the plane of u and v: around the part's box, for the same reason.
-  float gizmoRingRadius(const DrawItem& item, const QVector3D& pivot, const QVector3D& u, const QVector3D& v, float len) const;
+  float gizmoRingRadius(const GizmoBox& box, const QVector3D& pivot, const QVector3D& u, const QVector3D& v, float len) const;
   void paintRotateDisk(QPainter& painter) const;
   QVector3D eyePosition() const;
   bool pickFace(const QPointF& pos, QString* id, QVector<QVector3D>* loop, QVector3D* localNormal, QVector3D* localAxis,
@@ -331,6 +335,7 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   bool spaceHeld = false;  // Space is down with the cursor over the view: left drags pan
   bool scaleDrag = false;
   bool groupScale = false;  // the shared box of several parts is being resized (in plate space)
+  bool groupRotate = false; // several parts are being turned together around their shared box's middle
   QVector3D dragLine;       // the move arrow's line passes here (dragPivot, or the shared box's middle)
   int axis = -1;
   int hoverAxis = -1;
