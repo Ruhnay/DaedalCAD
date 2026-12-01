@@ -1676,7 +1676,7 @@ const DrawItem* Viewport::gizmoItem() const {
 
 int Viewport::gizmoAxis(const QPointF& pos) const {
   const DrawItem* item = gizmoItem();
-  if (!item || tool == 3 || tool == 9) return -1;
+  if (!item || tool == 3 || tool == 9 || cutOn) return -1;
   const QVector3D pivot = gizmoPivot(*item);
   const float len = gizmoLength(pivot);
   GizmoBox box;
@@ -2230,6 +2230,106 @@ void Viewport::paintSection(QPainter& painter) const {
   painter.restore();
 }
 
+void Viewport::setCutPlane(bool on, int axis, double at, QVector3D lo, QVector3D hi, int side) {
+  const bool changed = on != cutOn || axis != cutAxis || at != cutAt || lo != cutLo || hi != cutHi || side != cutSide;
+  cutOn = on;
+  cutAxis = std::clamp(axis, 0, 2);
+  cutAt = at;
+  cutLo = lo;
+  cutHi = hi;
+  cutSide = side >= 0 ? 1 : -1;
+  if (!on) {
+    cutDragging = false;
+    cutHover = false;
+  }
+  if (changed) update();
+}
+
+// A little wider than the part on both sides, so the plane's edge shows around it.
+QPolygonF Viewport::cutPlanePolygon() const {
+  const int a = cutAxis, b = (a + 1) % 3, c = (a + 2) % 3;
+  const float padB = std::max(3.f, (cutHi[b] - cutLo[b]) * 0.12f);
+  const float padC = std::max(3.f, (cutHi[c] - cutLo[c]) * 0.12f);
+  auto corner = [&](float u, float v) {
+    QVector3D p;
+    p[a] = static_cast<float>(cutAt);
+    p[b] = u;
+    p[c] = v;
+    return toScreen(p);
+  };
+  const float u0 = cutLo[b] - padB, u1 = cutHi[b] + padB, v0 = cutLo[c] - padC, v1 = cutHi[c] + padC;
+  return QPolygonF({corner(u0, v0), corner(u1, v0), corner(u1, v1), corner(u0, v1)});
+}
+
+QVector3D Viewport::cutPlaneCentre() const {
+  QVector3D centre = (cutLo + cutHi) * 0.5f;
+  centre[cutAxis] = static_cast<float>(cutAt);
+  return centre;
+}
+
+bool Viewport::cutPlaneAt(const QPointF& pos) const {
+  if (!cutOn) return false;
+  const QPolygonF plane = cutPlanePolygon();
+  if (plane.containsPoint(pos, Qt::OddEvenFill)) return true;
+  // Seen almost edge-on the plane is a thin sliver: its edges can be grabbed too.
+  for (int i = 0; i < plane.size(); ++i) {
+    const QPointF a = plane[i];
+    const QPointF b = plane[(i + 1) % plane.size()];
+    const QPointF ab = b - a;
+    const double ab2 = ab.x() * ab.x() + ab.y() * ab.y();
+    double t = ab2 > 1e-9 ? ((pos.x() - a.x()) * ab.x() + (pos.y() - a.y()) * ab.y()) / ab2 : 0.0;
+    t = std::clamp(t, 0.0, 1.0);
+    const QPointF d = pos - (a + ab * t);
+    if (d.x() * d.x() + d.y() * d.y() < 7.0 * 7.0) return true;
+  }
+  return false;
+}
+
+// The plane in orange, and the part of the box that the cut takes away tinted red.
+void Viewport::paintCutPlane(QPainter& painter) const {
+  if (!cutOn) return;
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const int a = cutAxis;
+  QVector3D lo = cutLo;
+  QVector3D hi = cutHi;
+  if (cutSide > 0) lo[a] = std::max(lo[a], static_cast<float>(cutAt));
+  else hi[a] = std::min(hi[a], static_cast<float>(cutAt));
+  if (hi[a] > lo[a] + 1e-4f) {
+    auto p = [&](int i) { return toScreen(QVector3D((i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(), (i & 4) ? hi.z() : lo.z())); };
+    const int faces[6][4] = {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}};
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(220, 50, 40, 52));
+    for (const auto& face : faces) painter.drawPolygon(QPolygonF({p(face[0]), p(face[1]), p(face[2]), p(face[3])}));
+    painter.setPen(QPen(QColor(230, 80, 66, 170), 1.2, Qt::DashLine));
+    painter.setBrush(Qt::NoBrush);
+    const int links[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (const auto& link : links) painter.drawLine(p(link[0]), p(link[1]));
+  }
+  const bool hot = cutDragging || cutHover;
+  const QPolygonF plane = cutPlanePolygon();
+  painter.setPen(QPen(QColor(232, 116, 0), hot ? 2.6 : 1.8));
+  painter.setBrush(QColor(232, 116, 0, hot ? 95 : 60));
+  painter.drawPolygon(plane);
+  // Where it cuts, at the plane's nearest corner to the top left.
+  QPointF label = plane.front();
+  for (const QPointF& point : plane)
+    if (point.y() < label.y()) label = point;
+  static const char* axes[] = {"X", "Y", "Z"};
+  const QString text = QStringLiteral("%1 %2 mm").arg(QLatin1String(axes[a])).arg(cutAt, 0, 'f', 2);
+  const QFontMetrics metrics(painter.font());
+  QRectF box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
+  box.moveTopLeft(label + QPointF(8, -box.height() - 6));
+  if (box.left() < 4) box.moveLeft(4);
+  if (box.top() < 4) box.moveTop(4);
+  painter.setPen(QPen(QColor(232, 116, 0), 1));
+  painter.setBrush(QColor(24, 28, 34, 225));
+  painter.drawRoundedRect(box, 4, 4);
+  painter.setPen(QColor(245, 239, 229));
+  painter.drawText(box.adjusted(6, 3, -6, -3), Qt::AlignCenter, text);
+  painter.restore();
+}
+
 void Viewport::setFaceWorkplane(bool on, QVector3D origin, QVector3D normal, QVector3D xAxis) {
   faceWorkplane = on;
   workplaneOrigin = origin;
@@ -2307,7 +2407,7 @@ bool Viewport::meshBox(const CpuMesh& mesh, QVector3D* minOut, QVector3D* maxOut
 }
 
 int Viewport::boxHandleAt(const QPointF& pos) const {
-  if (tool == 3 || tool == 9) return -1;
+  if (tool == 3 || tool == 9 || cutOn) return -1;
   const DrawItem* item = gizmoItem();
   if (!item) return -1;
   // Only the handles that are shown, each as far out as it is drawn (and a little more).
@@ -2561,7 +2661,8 @@ void Viewport::paintGL() {
   }
   // While aligning nothing can be dragged, so the move handles are hidden.
   GizmoBox gbox;
-  if (gizmo && tool != 3 && tool != 4 && tool != 9 && alignBoxes.empty() && gizmoBox(&gbox)) {
+  // The Cut tool's plane is what gets dragged then: the move handles step aside.
+  if (gizmo && tool != 3 && tool != 4 && tool != 9 && alignBoxes.empty() && !cutOn && gizmoBox(&gbox)) {
     const QVector3D pivot = gizmoPivot(*gizmo);
     const float len = gizmoLength(pivot);
     const int hot = dragging ? axis : hoverAxis;
@@ -2900,6 +3001,7 @@ void Viewport::paintGL() {
   }
   paintFaceWorkplane(painter);
   paintSection(painter);
+  paintCutPlane(painter);
   paintAlign(painter);
   paintMeasure(painter);
   paintViewCube(painter);
@@ -3122,6 +3224,20 @@ void Viewport::mousePressEvent(QMouseEvent* event) {
     }
     return;
   }
+  // The Cut tool's plane: dragged along its axis, ahead of anything under it.
+  if (cutOn && cutPlaneAt(event->position())) {
+    QVector3D origin;
+    QVector3D dir;
+    cameraRay(event->position(), &origin, &dir);
+    QVector3D axisDir;
+    axisDir[cutAxis] = 1.f;
+    cutGrabParam = axisParam(origin, dir, cutPlaneCentre(), axisDir);
+    cutGrabAt = cutAt;
+    cutDragging = true;
+    setCursor(Qt::ClosedHandCursor);
+    update();
+    return;
+  }
   // Axis arrows and corner boxes sit off the mesh. Testing the empty-pick
   // marquee first ate those clicks, so the drag never started.
   scaleDrag = false;
@@ -3294,6 +3410,35 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
     marqueeCurrent = event->pos();
     update();
     return;
+  }
+  if (cutDragging) {
+    QVector3D origin;
+    QVector3D dir;
+    cameraRay(event->position(), &origin, &dir);
+    QVector3D axisDir;
+    axisDir[cutAxis] = 1.f;
+    QVector3D centre = cutPlaneCentre();
+    centre[cutAxis] = static_cast<float>(cutGrabAt);
+    double at = cutGrabAt + (axisParam(origin, dir, centre, axisDir) - cutGrabParam);
+    if (snapOn && snap > 0) at = std::round(at / snap) * snap;
+    at = std::clamp(at, static_cast<double>(cutLo[cutAxis]), static_cast<double>(cutHi[cutAxis]));
+    if (at != cutAt) {
+      cutAt = at;
+      update();
+      emit cutPlaneDragged(at);
+    }
+    return;
+  }
+  if (cutOn && !dragging && !orbiting && !panning && !(event->buttons() & Qt::LeftButton)) {
+    const bool over = cutPlaneAt(event->position());
+    if (over != cutHover) {
+      cutHover = over;
+      update();
+    }
+    if (over) {
+      setCursor(cutAxis == 2 ? Qt::SizeVerCursor : Qt::SizeAllCursor);
+      return;
+    }
   }
   if (orbiting) {
     const float degrees = 0.3f * fine;  // per pixel
@@ -3612,6 +3757,13 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event) {
       if (!id.isEmpty()) QTimer::singleShot(0, view, [v = view, id] { emit v->doubleClicked(id); });
     }
   } afterRelease{this};
+  // Letting go of the Cut tool's plane: nothing else (a click there selects nothing).
+  if (cutDragging && event->button() == Qt::LeftButton) {
+    cutDragging = false;
+    setCursor(cutAxis == 2 ? Qt::SizeVerCursor : Qt::SizeAllCursor);
+    update();
+    return;
+  }
   const bool wasDragging = dragging;
   const bool wasPanning = panning;
   const bool wasMarqueeing = marqueeing;
@@ -3630,6 +3782,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* event) {
   scaleDrag = false;
   groupScale = false;
   groupRotate = false;
+
   focusDragging = false;
   liveScaleDimensions = false;
   axis = -1;

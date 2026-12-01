@@ -412,13 +412,22 @@ class MainWindow : public QMainWindow {
   class QSlider* sectionSlider = nullptr;
   QDoubleSpinBox* sectionSpin = nullptr;
   class QToolButton* sectionFlipButton = nullptr;
-  class QPushButton* sectionCutButton = nullptr;
   bool sectionOn = false;
   QVector3D sectionLo, sectionHi;
   void setSection(bool on);
   void updateSection(bool rescan);
-  // Cuts the selected part at the section plane, taking away the side the section view hides.
-  void cutAtSection();
+  // The Cut tool (panel 9): a plane sized to the selected part, dragged through it in the view; Cut
+  // takes away the side chosen, as a group of the part and a box hole.
+  QWidget* cutPage = nullptr;
+  QComboBox* cutAxisBox = nullptr;
+  QDoubleSpinBox* cutAtSpin = nullptr;
+  class QToolButton* cutLowButton = nullptr;
+  class QToolButton* cutHighButton = nullptr;
+  QLabel* cutNote = nullptr;
+  QString cutFor;  // the part the plane was last placed for
+  void buildCutPage();
+  void loadCutPage(bool recentre = false);
+  void cutSelected();
   QProgressBar* busy = nullptr;
   QLabel* filletHint = nullptr;
   QLabel* filletCount = nullptr;

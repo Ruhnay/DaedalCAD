@@ -1375,6 +1375,7 @@ QString toolTipFor(const QString& name) {
   if (key == "intersect") return QStringLiteral("Intersect: keep only what the selected parts have in common");
   if (key == "hollow") return QStringLiteral("Hollow: make a part a shell with even walls, with sides left open if you like");
   if (key == "split") return QStringLiteral("Split: cut a part in two with a plane");
+  if (key == "cut") return QStringLiteral("Cut: take away one side of a part with a plane you drag through it");
   if (key == "lattice")
     return QStringLiteral("Lattice: turn a part into a Voronoi skin, a gyroid, a honeycomb, a Voronoi lattice, a sponge or "
                           "bubbles: light, open and printable");
@@ -2839,16 +2840,12 @@ void MainWindow::buildUi() {
     sectionFlipButton->setText(QStringLiteral("Flip"));
     sectionFlipButton->setCheckable(true);
     sectionFlipButton->setToolTip(QStringLiteral("Keep the other side of the cut."));
-    sectionCutButton = new QPushButton(QStringLiteral("Cut away below"), sectionBar);
-    sectionCutButton->setToolTip(QStringLiteral("Cut the selected part here for real, taking away the side the view hides now (Flip picks "
-                                                "the other side).\nThe part and the cutter become a group: ungroup it to move the cut or take it off."));
     auto* close = new QToolButton(sectionBar);
     close->setText(QStringLiteral("\u2715"));
     close->setAutoRaise(true);
     close->setToolTip(QStringLiteral("Close the section view."));
-    for (QWidget* widget : std::initializer_list<QWidget*>{title, sectionAxisBox, sectionSlider, sectionSpin, sectionFlipButton, sectionCutButton, close})
+    for (QWidget* widget : std::initializer_list<QWidget*>{title, sectionAxisBox, sectionSlider, sectionSpin, sectionFlipButton, close})
       row->addWidget(widget);
-    connect(sectionCutButton, &QPushButton::clicked, this, [this] { cutAtSection(); });
     connect(sectionAxisBox, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateSection(true); });
     connect(sectionSlider, &QSlider::valueChanged, this, [this](int value) {
       sectionSpin->blockSignals(true);
@@ -3235,7 +3232,8 @@ void MainWindow::buildUi() {
   buildHullPage();
   buildHollowPage();
   buildSplitPage();
-  for (QWidget* page : {genPage, holePage, hullPage, hollowPage, splitPage, shapePage, rotPage, bendPage, facePage, extrudePage,
+  buildCutPage();
+  for (QWidget* page : {genPage, holePage, hullPage, hollowPage, splitPage, cutPage, shapePage, rotPage, bendPage, facePage, extrudePage,
                         mirrorPage, patternPage}) {
     page->setParent(toolPopup);
     toolLayout->addWidget(page);
@@ -3672,6 +3670,7 @@ void MainWindow::buildUi() {
   dress(restyleAction);
   connect(restyleAction, &QAction::triggered, this, [this] { openRestyle(); });
   addPanel("Split", 8);
+  addPanel("Cut", 9);
   auto* align = tools->addAction("Align");
   align->setCheckable(true);
   dress(align);
@@ -5231,6 +5230,7 @@ void MainWindow::syncActions() {
     else if (text == "Mirror") action->setChecked(panel == 4);
     else if (text == "Hollow") action->setChecked(panel == 7);
     else if (text == "Split") action->setChecked(panel == 8);
+    else if (text == "Cut") action->setChecked(panel == 9);
   }
 }
 
@@ -5260,6 +5260,7 @@ void MainWindow::showPanel(int next) {
   else if (panel == 6) status("Select a face, set depth, and click the face in the viewport.");
   else if (panel == 7) status("Set the wall and the open sides, then Hollow. Detailed parts take a moment.");
   else if (panel == 8) status("Pick the plane and where it cuts, then Split. Both halves stay editable groups.");
+  else if (panel == 9) status("Drag the orange plane through the part, pick the side to take away (red), then Cut.");
   if (panel == 7) loadHollowPage();
   if (panel == 8) loadSplitPage();
 }
@@ -5374,6 +5375,10 @@ void MainWindow::loadInspector() {
   if (splitPage) {
     splitPage->setVisible(panel == 8);
     if (panel == 8) loadSplitPage();
+  }
+  if (cutPage) {
+    cutPage->setVisible(panel == 9);
+    loadCutPage();  // shows the plane only while Cut is open
   }
   for (int i = 0; i < 3; ++i) if (mirrorBox[i]) mirrorBox[i]->setEnabled(shape && !elbow);
   patternPage->setVisible(pattern);
@@ -5591,6 +5596,10 @@ void MainWindow::loadInspector() {
       title = QStringLiteral("Hollow");
       hint = QStringLiteral("Makes the selected part (or group) a shell with walls of one thickness, closed or open on the "
                             "sides you tick. Boxes, cups, cases.");
+    } else if (panel == 9) {
+      title = QStringLiteral("Cut");
+      hint = QStringLiteral("Cuts away one side of the selected part with a plane. Drag the plane through the part; the side "
+                            "that goes is shown in red. The part keeps a cutter in a group, so the cut can still be moved.");
     } else if (panel == 8) {
       title = QStringLiteral("Split");
       hint = QStringLiteral("Cuts the selected part in two with a plane. Each half is a group (the part and a cutter), so you "
@@ -5793,9 +5802,16 @@ void MainWindow::showHelp() {
        "under the view: pick the direction of the cut (X, Y or Z), drag the slider to move it through the model (it runs across "
        "the whole print area, in plate millimetres, and starts in the middle of your parts) or type where it should be, and <b>Flip</b> to keep the other side. Where a part is cut, the cut face shows hatched red, like on a "
        "drawing; a dashed red frame shows where the cut is.<br><br>"
-       "Only the view is cut: the parts, the export and printing are untouched. You can keep working while it is on.<br><br>"
-       "To really cut a part there, select it and press <b>Cut away</b>: the side the view hides is taken off. The part "
-       "becomes a group with a hole that does the cut, so ungroup it to move the cut or take it off again."},
+       "Only the view is cut: the parts, the export and printing are untouched. You can keep working while it is on. To "
+       "really cut a part, use the <b>Cut</b> tool."},
+      {"cut", "Cut",
+       "<b>Cut</b> takes away one side of the selected part (or group) with a flat cut. Pick the plane: level (across Z) or "
+       "upright (across X or Y). An orange plane the size of the part shows where it cuts: drag it through the part with "
+       "the mouse, or type where it should be. The side that goes is shown in red; <b>Take away</b> picks which side. "
+       "Then press <b>Cut</b>.<br><br>"
+       "Nothing is lost: the part becomes a group with a box hole that does the cut. Ungroup it to move the cut or take it "
+       "off again, or cut the group once more for another side. The move handles step aside while Cut is open, so "
+       "grabbing the plane never moves the part. To keep both halves, use <b>Split</b>."},
       {"assembly", "Assembly",
        "Above the list on the left you can switch between <b>Model Tree</b> and <b>Assembly</b>. The model tree shows every "
        "object and group as it is built. Assembly shows the design as <b>parts</b>: the pieces you print and put together, "
@@ -8151,30 +8167,115 @@ void MainWindow::updateSection(bool rescan) {
     sectionSlider->setToolTip(QStringLiteral("Drag the cut through the print area: %1 to %2 mm.").arg(lo[axis], 0, 'f', 0).arg(hi[axis], 0, 'f', 0));
   }
   view->setSection(sectionOn, axis, sectionSpin->value(), sectionFlipButton->isChecked(), sectionLo, sectionHi);
-  if (sectionCutButton) {
-    // Say which side goes: the one the view hides (the low side, or the high side when flipped).
-    static const char* low[] = {"left", "front", "below"};
-    static const char* high[] = {"right", "back", "above"};
-    const bool flip = sectionFlipButton->isChecked();
-    sectionCutButton->setText(axis == 2 ? QStringLiteral("Cut away %1").arg(QLatin1String(flip ? high[2] : low[2]))
-                                        : QStringLiteral("Cut away the %1").arg(QLatin1String(flip ? high[axis] : low[axis])));
-  }
-  if (sectionBar && sectionBar->isVisible()) placeOverlays();  // the button's text changes length
 }
 
-void MainWindow::cutAtSection() {
+void MainWindow::buildCutPage() {
+  cutPage = new QWidget(this);
+  auto* form = new QFormLayout(cutPage);
+  form->setContentsMargins(0, 4, 0, 0);
+  cutAxisBox = new QComboBox(cutPage);
+  cutAxisBox->addItem(QStringLiteral("Across X (an upright cut)"));
+  cutAxisBox->addItem(QStringLiteral("Across Y (an upright cut)"));
+  cutAxisBox->addItem(QStringLiteral("Across Z (a level cut)"));
+  cutAxisBox->setCurrentIndex(2);
+  cutAxisBox->setToolTip(QStringLiteral("The plane to cut along."));
+  form->addRow(QStringLiteral("Plane"), cutAxisBox);
+  cutAtSpin = new QDoubleSpinBox(cutPage);
+  cutAtSpin->setRange(-100000, 100000);
+  cutAtSpin->setDecimals(2);
+  cutAtSpin->setSuffix(QStringLiteral(" mm"));
+  cutAtSpin->setToolTip(QStringLiteral("Where the plane cuts, on the bed's axis. Or drag the plane in the view."));
+  form->addRow(QStringLiteral("At"), cutAtSpin);
+  auto* sides = new QWidget(cutPage);
+  auto* sideRow = new QHBoxLayout(sides);
+  sideRow->setContentsMargins(0, 0, 0, 0);
+  sideRow->setSpacing(4);
+  cutLowButton = new QToolButton(sides);
+  cutHighButton = new QToolButton(sides);
+  for (QToolButton* button : {cutLowButton, cutHighButton}) {
+    button->setCheckable(true);
+    button->setAutoExclusive(true);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    sideRow->addWidget(button);
+  }
+  cutHighButton->setChecked(true);
+  form->addRow(QStringLiteral("Take away"), sides);
+  auto* apply = new QPushButton(QStringLiteral("Cut"), cutPage);
+  apply->setToolTip(QStringLiteral("Take away the side shown in red. The part and the cutter become a group: ungroup it to "
+                                   "move the cut or take it off again."));
+  form->addRow(apply);
+  cutNote = new QLabel(cutPage);
+  cutNote->setWordWrap(true);
+  cutNote->setStyleSheet(QStringLiteral("color: #8a8074;"));
+  form->addRow(cutNote);
+  connect(cutAxisBox, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+    if (!loading) loadCutPage(true);
+  });
+  connect(cutAtSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this] {
+    if (!loading) loadCutPage();
+  });
+  for (QToolButton* button : {cutLowButton, cutHighButton})
+    connect(button, &QToolButton::toggled, this, [this](bool on) {
+      if (on && !loading) loadCutPage();
+    });
+  connect(apply, &QPushButton::clicked, this, [this] { cutSelected(); });
+  // Dragging the plane in the view: the number follows.
+  connect(view, &Viewport::cutPlaneDragged, this, [this](double at) {
+    const bool was = loading;
+    loading = true;
+    cutAtSpin->setValue(at);
+    loading = was;
+    loadCutPage();
+  });
+}
+
+// Puts the plane on the selected part (or takes it away), and the panel's words to match.
+void MainWindow::loadCutPage(bool recentre) {
+  if (!cutPage || !view) return;
+  const int axis = cutAxisBox->currentIndex();
+  static const char* low[] = {"Left (-X)", "Front (-Y)", "Below"};
+  static const char* high[] = {"Right (+X)", "Back (+Y)", "Above"};
+  cutLowButton->setText(QLatin1String(low[axis]));
+  cutHighButton->setText(QLatin1String(high[axis]));
+  const Node* node = panel == 9 && selection.size() == 1 ? doc.find(selection.front()) : nullptr;
+  QVector3D lo, hi;
+  const bool usable = node && node->kind != Node::Kind::Pattern && alignmentWorldBounds(doc, *node, &lo, &hi);
+  cutAtSpin->setEnabled(usable);
+  if (!usable) {
+    view->setCutPlane(false, axis, 0, QVector3D(), QVector3D(), 1);
+    if (panel == 9) cutNote->setText(QStringLiteral("Select the one part or group to cut."));
+    return;
+  }
+  // A new part, or a plane that left it: start in its middle.
+  if (recentre || node->id != cutFor || cutAtSpin->value() < lo[axis] - 1e-6 || cutAtSpin->value() > hi[axis] + 1e-6) {
+    const bool was = loading;
+    loading = true;
+    cutAtSpin->setValue((lo[axis] + hi[axis]) * 0.5);
+    loading = was;
+  }
+  cutFor = node->id;
+  const int side = cutHighButton->isChecked() ? 1 : -1;
+  view->setCutPlane(true, axis, cutAtSpin->value(), lo, hi, side);
+  cutNote->setText(QStringLiteral("%1 runs from %2 to %3 mm on %4. Drag the plane in the view, or type where it cuts.")
+                       .arg(node->name)
+                       .arg(lo[axis], 0, 'f', 2)
+                       .arg(hi[axis], 0, 'f', 2)
+                       .arg(QChar("XYZ"[axis])));
+}
+
+void MainWindow::cutSelected() {
   Node* node = selection.size() == 1 ? doc.find(selection.front()) : nullptr;
   QVector3D lo, hi;
   if (!node || node->kind == Node::Kind::Pattern || !alignmentWorldBounds(doc, *node, &lo, &hi)) {
     status(QStringLiteral("Select the one part (or group) to cut, then press Cut."));
     return;
   }
-  const int axis = sectionAxisBox->currentIndex();
-  const double at = sectionSpin->value();
-  // The side that goes: low side of the axis, or the high side when flipped (what the view hides).
-  const double side = sectionFlipButton->isChecked() ? 1.0 : -1.0;
+  const int axis = cutAxisBox->currentIndex();
+  const double at = cutAtSpin->value();
+  // The side that goes: the one shown in red.
+  const double side = cutHighButton->isChecked() ? 1.0 : -1.0;
   if (at <= lo[axis] + 1e-4 || at >= hi[axis] - 1e-4) {
-    status(QStringLiteral("The cut misses %1: move the slider into it (%2 to %3 mm).")
+    status(QStringLiteral("The cut misses %1: move the plane into it (%2 to %3 mm).")
                .arg(node->name)
                .arg(lo[axis], 0, 'f', 2)
                .arg(hi[axis], 0, 'f', 2));

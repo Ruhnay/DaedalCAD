@@ -61,6 +61,9 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   void setOverhangs(bool on, double angleDegrees);
   bool overhangsShown() const { return overhangOn; }
   void setSection(bool on, int axis, double at, bool flip, QVector3D lo, QVector3D hi);
+  // The Cut tool: a plane across `axis` at `at`, sized to the part's box lo..hi, that can be dragged
+  // through it. side +1 takes away the high side (tinted red), -1 the low side.
+  void setCutPlane(bool on, int axis, double at, QVector3D lo, QVector3D hi, int side);
   // Orthographic: no perspective, parallel lines stay parallel (sizes compare across the view).
   void setOrthographic(bool on);
   bool orthographic() const { return ortho; }
@@ -101,6 +104,8 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   // Several parts selected and their shared box resized: every selected part is sized by `factors`
   // (along X, Y and Z of the plate) away from `fixed`, the point of the box that stays put.
   void groupScaled(QVector3D fixed, QVector3D factors);
+  // The Cut tool's plane was dragged to `at` (mm on its axis).
+  void cutPlaneDragged(double at);
   // Several parts selected and turned on a ring: every selected part turns by `degrees` around
   // `axis` (a plate axis) through `pivot`, the middle of their shared box.
   void groupRotated(QVector3D pivot, QVector3D axis, double degrees);
@@ -263,6 +268,21 @@ class Viewport : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   int alignHover = -1;
   bool alignConsumed = false;
   bool sectionOn = false;
+  bool cutOn = false;
+  int cutAxis = 2;
+  double cutAt = 0;
+  QVector3D cutLo;
+  QVector3D cutHi;
+  int cutSide = 1;
+  bool cutDragging = false;
+  bool cutHover = false;
+  float cutGrabParam = 0;
+  double cutGrabAt = 0;
+  // The plane as seen, and whether the mouse is on it.
+  QPolygonF cutPlanePolygon() const;
+  bool cutPlaneAt(const QPointF& pos) const;
+  QVector3D cutPlaneCentre() const;
+  void paintCutPlane(QPainter& painter) const;
   bool ghostsPickable = false;
   bool overhangOn = false;
   double overhangAngle = 45;
