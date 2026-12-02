@@ -20,6 +20,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <new>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -270,12 +271,34 @@ void LatticeDialog::changed() {
   seed_->setVisible(random);
   seedLabel_->setVisible(random);
   const double triangles = lattice::estimateTriangles(part_, s);
-  QString estimate = QStringLiteral("Detail %1 mm, about %L2 triangles")
+  const double memory = lattice::estimateMemory(part_, s);
+  const double gb = 1024.0 * 1024.0 * 1024.0;
+  QString estimate = QStringLiteral("Detail %1 mm, about %L2 triangles; building it takes about %3 GB of memory")
                          .arg(lattice::usedDetail(part_, s), 0, 'f', 2)
-                         .arg(static_cast<qlonglong>(std::round(triangles / 1000) * 1000));
-  // Up to a million is quick; up to ten million is slow (orange); more can take a very long time and
-  // a lot of memory once it is in the workspace (red).
-  if (triangles > 10e6)
+                         .arg(static_cast<qlonglong>(std::round(triangles / 1000) * 1000))
+                         .arg(memory / gb, 0, 'f', memory < 10 * gb ? 1 : 0);
+  // More than the computer can give: the build would run out of memory and DaedalCAD would stop,
+  // so it is not started, and the finest detail that fits is named. (A little is kept back for
+  // DaedalCAD itself and the rest of the computer.)
+  const lattice::FreeMemory free = lattice::freeMemory();
+  const bool wasTooBig = tooBig_;
+  tooBig_ = free.total > 0 && memory > free.total * 0.85;
+  const bool slow = !tooBig_ && free.physical > 0 && memory > free.physical * 0.85;
+  if (tooBig_) {
+    const double fits = lattice::finestDetailWithin(part_, s, free.total * 0.75);
+    estimate = QStringLiteral("<span style='color:#ff7b72'>%1. <b>This computer has only %2 GB free, so it cannot be built:</b> "
+                              "it would run out of memory and DaedalCAD would stop. Set the detail to %3 mm or coarser, or "
+                              "use larger cells or thicker walls.</span>")
+                   .arg(estimate)
+                   .arg(free.total / gb, 0, 'f', 1)
+                   .arg(std::ceil(fits * 100) / 100, 0, 'f', 2);
+  } else if (slow) {
+    estimate = QStringLiteral("<span style='color:#ff7b72'>%1: more than the %2 GB of free memory. Windows will lean on "
+                              "the page file, which makes it very slow. A coarser detail, larger cells or thicker walls "
+                              "are much quicker.</span>")
+                   .arg(estimate)
+                   .arg(free.physical / gb, 0, 'f', 1);
+  } else if (triangles > 10e6)
     estimate = QStringLiteral("<span style='color:#ff7b72'>%1: a very large amount. It may take 15 minutes or more to "
                               "build, and in the workspace it uses a very large amount of memory. It may slow "
                               "DaedalCAD down considerably, and any edit in the workspace can take a long time. "
@@ -286,7 +309,12 @@ void LatticeDialog::changed() {
                               "are quicker.</span>")
                    .arg(estimate);
   estimate_->setText(estimate);
-  state_->setText(QStringLiteral("Preview shows it here; Apply puts it in the workspace."));
+  if (!job_) {
+    previewButton_->setEnabled(!tooBig_);
+    applyButton_->setEnabled(!tooBig_);
+  }
+  if (tooBig_) state_->setText(QStringLiteral("Too big for this computer's memory: see above."));
+  else if (wasTooBig || !job_) state_->setText(QStringLiteral("Preview shows it here; Apply puts it in the workspace."));
 }
 
 bool LatticeDialog::preview() {
@@ -303,7 +331,7 @@ bool LatticeDialog::preview() {
 }
 
 void LatticeDialog::start(bool thenApply) {
-  if (job_) return;
+  if (job_ || tooBig_) return;
   applyAfter_ = thenApply;
   job_ = std::make_shared<Job>();
   job_->settings = settings();
@@ -311,7 +339,19 @@ void LatticeDialog::start(bool thenApply) {
   const sculpt::Mesh* part = &part_;
   worker_ = std::thread([job, part] {
     const auto started = std::chrono::steady_clock::now();
-    job->ok = lattice::build(*part, job->settings, &job->out, &job->error, &job->report, &job->progress);
+    // Running out of memory part way ends in a message, not a vanished program (where it can be
+    // caught: the check before building is what keeps clear of it).
+    try {
+      job->ok = lattice::build(*part, job->settings, &job->out, &job->error, &job->report, &job->progress);
+    } catch (const std::bad_alloc&) {
+      job->ok = false;
+      job->out = sculpt::Mesh();
+      job->error = "There was not enough memory for this lattice. Use a coarser detail, larger cells or thicker walls.";
+    } catch (const std::exception& e) {
+      job->ok = false;
+      job->out = sculpt::Mesh();
+      job->error = std::string("The lattice could not be built: ") + e.what();
+    }
     job->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     job->done = true;
   });
@@ -330,9 +370,10 @@ void LatticeDialog::stop() {
 void LatticeDialog::setBuilding(bool building) {
   settingsBox_->setEnabled(!building);
   previewButton_->setText(building ? QStringLiteral("Stop") : QStringLiteral("Preview"));
+  previewButton_->setEnabled(building || !tooBig_);
   previewButton_->setToolTip(building ? QStringLiteral("Stop building; the settings stay as they are.")
                                       : QStringLiteral("Build it and show it here. Big parts with small cells take a while."));
-  applyButton_->setEnabled(!building);
+  applyButton_->setEnabled(!building && !tooBig_);
   bar_->setVisible(building);
   if (building) bar_->setValue(0);
 }

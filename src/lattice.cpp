@@ -16,6 +16,23 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+// Only for freeMemory(). Kept lean, and its old near/far macros taken back: they are names here.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef near
+#undef far
+#undef small
+#else
+#include <fstream>
+#include <sstream>
+#include <string>
+#endif
 
 namespace lattice {
 
@@ -1261,6 +1278,48 @@ bool build(const sculpt::Mesh& part, const Settings& in, sculpt::Mesh* out, std:
     return fail("Stopped.");
   }
   return true;
+}
+
+double estimateMemory(const sculpt::Mesh& part, const Settings& s) {
+  return (0.15 + 0.55 * estimateTriangles(part, s) / 1e6) * 1024.0 * 1024.0 * 1024.0;
+}
+
+FreeMemory freeMemory() {
+  FreeMemory free;
+#ifdef _WIN32
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    free.physical = static_cast<double>(status.ullAvailPhys);
+    // What can still be committed (real memory and page file): past it, an allocation fails.
+    free.total = static_cast<double>(status.ullAvailPageFile);
+  }
+#else
+  std::ifstream info("/proc/meminfo");
+  std::string line;
+  double available = 0, swap = 0;
+  while (std::getline(info, line)) {
+    std::istringstream words(line);
+    std::string name;
+    double kb = 0;
+    words >> name >> kb;
+    if (name == "MemAvailable:") available = kb * 1024.0;
+    if (name == "SwapFree:") swap = kb * 1024.0;
+  }
+  free.physical = available;
+  free.total = available + swap;
+#endif
+  return free;
+}
+
+double finestDetailWithin(const sculpt::Mesh& part, const Settings& in, double bytes) {
+  Settings s = in;
+  double edge = usedDetail(part, s);
+  for (int i = 0; i < 80 && estimateMemory(part, s) > bytes; ++i) {
+    edge *= 1.06;
+    s.detail = edge;
+  }
+  return edge;
 }
 
 bool meshField(const std::function<double(const vec3&)>& field, const vec3& lo, const vec3& hi, double edge, sculpt::Mesh* out,

@@ -318,6 +318,34 @@ int main() {
     check(!build(cube, s, &out, &error) && !error.empty(), "walls as thick as the cells are refused");
   }
 
+  // Memory: the report's case (a sponge with 2 mm cells, 0.8 mm walls and 0.05 mm detail in a 20 mm
+  // cube) needs far more than a laptop has; the automatic detail is modest; the finest detail that
+  // fits a budget does fit it.
+  {
+    const sculpt::Mesh small = sculpt::fromManifold(manifold::Manifold::Cube(vec3(20, 20, 20), true));
+    Settings s;
+    s.kind = Kind::Sponge;
+    s.cell = 2;
+    s.wall = 0.8;
+    s.skin = 0.6;
+    s.seed = 50;
+    s.detail = 0.05;
+    const double gb = 1024.0 * 1024.0 * 1024.0;
+    const double fine = estimateMemory(small, s) / gb;
+    s.detail = 0;
+    const double normal = estimateMemory(small, s) / gb;
+    std::printf("memory: %.1f GB at 0.05 mm, %.1f GB at the automatic detail\n", fine, normal);
+    check(fine > 6 && normal < 1.5, "a very fine sponge needs many GB, the automatic detail little");
+    s.detail = 0.05;
+    const double budget = 3 * gb;
+    const double fits = finestDetailWithin(small, s, budget);
+    Settings at = s;
+    at.detail = fits;
+    check(fits > 0.05 && estimateMemory(small, at) <= budget, "the finest detail that fits 3 GB does fit (" + num(fits) + " mm)");
+    const FreeMemory free = freeMemory();
+    check(free.total >= free.physical && free.physical > 0, "free memory can be read");
+  }
+
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   std::printf("lattice checks took %.1f s\n", seconds);
   std::printf(failures ? "%d failure(s)\n" : "all lattice checks passed\n", failures);

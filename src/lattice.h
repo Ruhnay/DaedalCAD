@@ -30,6 +30,19 @@ double autoDetail(const Settings& settings);
 double usedDetail(const sculpt::Mesh& part, const Settings& settings);
 // About how many triangles the result will have.
 double estimateTriangles(const sculpt::Mesh& part, const Settings& settings);
+// About how much memory building it takes at its peak, in bytes. Measured on sponges and gyroids
+// from 0.8 to 6 GB: about 0.5 GB per million estimated triangles (this rounds up, to be safe).
+double estimateMemory(const sculpt::Mesh& part, const Settings& settings);
+// Memory the computer can still give, in bytes (0 when it cannot tell). `physical` is free real
+// memory; `total` adds what the page file (swap) can still take: past that, memory runs out and a
+// build stops the program.
+struct FreeMemory {
+  double physical = 0;
+  double total = 0;
+};
+FreeMemory freeMemory();
+// The finest detail (mm) that builds within `bytes` of memory, from the one asked for upward.
+double finestDetailWithin(const sculpt::Mesh& part, const Settings& settings, double bytes);
 
 struct Report {
   double detail = 0;
