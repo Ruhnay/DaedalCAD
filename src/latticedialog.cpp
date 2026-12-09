@@ -2,6 +2,7 @@
 
 #include "sculptdialog.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -122,6 +123,18 @@ LatticeDialog::LatticeDialog(QWidget* parent, sculpt::Mesh part, const QString& 
   estimate_->setTextFormat(Qt::RichText);
   estimate_->setWordWrap(true);
   form->addRow(estimate_);
+  anyway_ = new QCheckBox(QStringLiteral("Build anyway"), box);
+  anyway_->setToolTip(QStringLiteral("Build it even though the memory looks too small. With a large enough page file Windows "
+                                     "can manage it, very slowly; without one, DaedalCAD can stop part way."));
+  anyway_->hide();
+  form->addRow(anyway_);
+  connect(anyway_, &QCheckBox::toggled, this, [this] {
+    if (job_) return;
+    previewButton_->setEnabled(!blocked());
+    applyButton_->setEnabled(!blocked());
+    state_->setText(blocked() ? QStringLiteral("Too big for this computer's memory: see above.")
+                              : QStringLiteral("Preview shows it here; Apply puts it in the workspace."));
+  });
   panel->addWidget(box);
 
   previewButton_ = new QPushButton(QStringLiteral("Preview"), side);
@@ -217,6 +230,8 @@ lattice::Settings LatticeDialog::settings() const {
   return s;
 }
 
+bool LatticeDialog::blocked() const { return tooBig_ && !(anyway_ && anyway_->isChecked()); }
+
 void LatticeDialog::fitToPart() {
   lattice::Settings s = settings();
   s.detail = 0;
@@ -286,9 +301,11 @@ void LatticeDialog::changed() {
   const bool slow = !tooBig_ && free.physical > 0 && memory > free.physical * 0.85;
   if (tooBig_) {
     const double fits = lattice::finestDetailWithin(part_, s, free.total * 0.75);
-    estimate = QStringLiteral("<span style='color:#ff7b72'>%1. <b>This computer has only %2 GB free, so it cannot be built:</b> "
-                              "it would run out of memory and DaedalCAD would stop. Set the detail to %3 mm or coarser, or "
-                              "use larger cells or thicker walls.</span>")
+    estimate = QStringLiteral("<span style='color:#ff7b72'>%1. <b>This computer has only %2 GB free:</b> building it would most "
+                              "likely run out of memory and stop DaedalCAD. Set the detail to %3 mm or coarser, or "
+                              "use larger cells or thicker walls.<br><br>A larger page file gives Windows the room to build "
+                              "it anyway, but much more slowly (Windows: Advanced system settings, Performance, Advanced, "
+                              "Virtual memory; set a custom size). With one in place, tick Build anyway.</span>")
                    .arg(estimate)
                    .arg(free.total / gb, 0, 'f', 1)
                    .arg(std::ceil(fits * 100) / 100, 0, 'f', 2);
@@ -309,11 +326,17 @@ void LatticeDialog::changed() {
                               "are quicker.</span>")
                    .arg(estimate);
   estimate_->setText(estimate);
-  if (!job_) {
-    previewButton_->setEnabled(!tooBig_);
-    applyButton_->setEnabled(!tooBig_);
+  // Build anyway is only there while it does not fit, and starts unticked each time it stops fitting.
+  if (!tooBig_ && anyway_->isChecked()) {
+    const QSignalBlocker quiet(anyway_);
+    anyway_->setChecked(false);
   }
-  if (tooBig_) state_->setText(QStringLiteral("Too big for this computer's memory: see above."));
+  anyway_->setVisible(tooBig_);
+  if (!job_) {
+    previewButton_->setEnabled(!blocked());
+    applyButton_->setEnabled(!blocked());
+  }
+  if (blocked()) state_->setText(QStringLiteral("Too big for this computer's memory: see above."));
   else if (wasTooBig || !job_) state_->setText(QStringLiteral("Preview shows it here; Apply puts it in the workspace."));
 }
 
@@ -331,7 +354,7 @@ bool LatticeDialog::preview() {
 }
 
 void LatticeDialog::start(bool thenApply) {
-  if (job_ || tooBig_) return;
+  if (job_ || blocked()) return;
   applyAfter_ = thenApply;
   job_ = std::make_shared<Job>();
   job_->settings = settings();
@@ -370,10 +393,11 @@ void LatticeDialog::stop() {
 void LatticeDialog::setBuilding(bool building) {
   settingsBox_->setEnabled(!building);
   previewButton_->setText(building ? QStringLiteral("Stop") : QStringLiteral("Preview"));
-  previewButton_->setEnabled(building || !tooBig_);
+  previewButton_->setEnabled(building || !blocked());
   previewButton_->setToolTip(building ? QStringLiteral("Stop building; the settings stay as they are.")
                                       : QStringLiteral("Build it and show it here. Big parts with small cells take a while."));
-  applyButton_->setEnabled(!building && !tooBig_);
+  applyButton_->setEnabled(!building && !blocked());
+  anyway_->setEnabled(!building);
   bar_->setVisible(building);
   if (building) bar_->setValue(0);
 }

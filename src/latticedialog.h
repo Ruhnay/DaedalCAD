@@ -74,8 +74,11 @@ class LatticeDialog : public QDialog {
   QGroupBox* settingsBox_ = nullptr;
   QPushButton* previewButton_ = nullptr;
   QPushButton* applyButton_ = nullptr;
-  // More memory than the computer has free: building would stop the program, so it is not offered.
+  // More memory than the computer has free: building would stop the program, so it is not offered
+  // unless Build anyway is ticked (for a big page file, or to take the chance).
   bool tooBig_ = false;
+  class QCheckBox* anyway_ = nullptr;
+  bool blocked() const;
   QProgressBar* bar_ = nullptr;
   QTimer* poll_ = nullptr;
   std::shared_ptr<Job> job_;
