@@ -3654,9 +3654,11 @@ void Viewport::mouseMoveEvent(QMouseEvent* event) {
     };
     // Sizing keeps the part standing where it stood: its lowest point stays put. Except when the
     // handle grabbed is a side handle on the part's underside (the bottom one, for a part that is
-    // not turned): then the bottom is what moves, and the top stays.
+    // not turned) or one that points down (a turned part's own bottom): then that side is what
+    // moves, with the mouse, and the side across from it stays. Lifting the part there would move
+    // the far side up instead and leave the handle behind the mouse.
     const double oldBottom = lowestZ(startPos, startRot, startScale);
-    const bool fromBelow = scaleHandle >= 8 && startAt.z() <= oldBottom + 1e-3;
+    const bool fromBelow = scaleHandle >= 8 && (startAt.z() <= oldBottom + 1e-3 || span.z() < -0.5f * std::sqrt(len2));
     if (!fromBelow) pos[2] += oldBottom - lowestZ(pos, rot, scale);
     if (liveScaleDimensions) {
       liveDimensions[0] = scaleBaseExtents[0] * std::abs(scale[0]);
