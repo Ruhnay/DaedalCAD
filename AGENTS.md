@@ -59,7 +59,7 @@ Do not suggest or build these:
 | `src/viewport.*` | The OpenGL view, picking, gizmos |
 | `src/generators.*` | Parametric parts (boxes, Gridfinity, fasteners, gears, …) |
 | `src/surfacefillet.*`, `edgefillet.*`, `fillet_geom.h` | Fillets |
-| `src/sculpt*`, `lattice*`, `effects*`, `shape2d.*`, `textshape.*` | Sculpt window, lattices, textures and other effects, 2D shapes, text |
+| `src/sculpt*`, `lattice*`, `effects*`, `shape2d.*`, `imagetrace.*`, `textshape.*` | Sculpt window, lattices, textures and other effects, 2D shapes (and tracing pictures into them), text |
 | `src/exporter.*`, `stepexport.*`, `exactstep.*`, `drawing*` | STL/OBJ/3MF/DXF, STEP (faceted and exact), technical drawings |
 | `src/meshimport.*` | 3MF and OBJ import (File > Import), with its own small ZIP and deflate reader |
 | `src/cloudsync.*` | CloudSync client for the DaedalSync server |

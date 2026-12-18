@@ -17,6 +17,8 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 struct Shape2DNode {
   QPointF pos;
   QPointF inHandle;
@@ -122,6 +124,10 @@ class Shape2DEditorDialog : public QDialog {
   bool saveShape();
   // Copies of the selection in a row, a grid or around a circle, shown as they will be added.
   void openRepeat();
+  // The background picture: load, place and fade it, and trace it into outlines.
+  void openImagePanel();
+  QDialog* imagePanel = nullptr;
+  std::function<void()> imagePanelSync;  // the Image window's controls follow the editor again
   Shape2DEditorWidget* editor = nullptr;
   QLabel* status = nullptr;
   QString savedPath;

@@ -81,7 +81,7 @@ add_executable(DaedalCAD
   src/surfacefillet.cpp
   src/edgefillet.cpp
   src/textshape.cpp
-  src/shape2d.cpp
+  src/shape2d.cpp src/imagetrace.cpp
   src/sculpt.cpp
   src/sculptdialog.cpp
   src/lattice.cpp
@@ -272,19 +272,19 @@ if(DAEDALCAD_FILLET_TESTS)
   add_test(NAME text COMMAND text_test)
   set_tests_properties(text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # 2D shape editor: draws, measures, drags, undoes and saves through the real dialog.
-  add_executable(shape2d_test test/shape2d_test.cpp src/shape2d.cpp)
+  add_executable(shape2d_test test/shape2d_test.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(shape2d_test PRIVATE src)
   target_link_libraries(shape2d_test PRIVATE Qt6::Widgets manifold)
   add_test(NAME shape2d COMMAND shape2d_test)
   set_tests_properties(shape2d PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  add_executable(shape2d_tools_test test/shape2d_tools_test.cpp src/shape2d.cpp)
+  add_executable(shape2d_tools_test test/shape2d_tools_test.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(shape2d_tools_test PRIVATE src)
   target_link_libraries(shape2d_tools_test PRIVATE Qt6::Widgets manifold)
   add_test(NAME shape2d_tools COMMAND shape2d_tools_test)
   set_tests_properties(shape2d_tools PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # Grouping precision: holes and solids a hair off the plate still cut and merge cleanly.
   add_executable(group_precision_test test/group_precision_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(group_precision_test PRIVATE src)
   target_link_libraries(group_precision_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME group_precision COMMAND group_precision_test)
@@ -310,7 +310,7 @@ if(DAEDALCAD_FILLET_TESTS)
   add_test(NAME generators COMMAND generator_test)
   # Export: OBJ, 3MF and DXF keep parts apart, loose holes still cut, DXF is valid R12, slices are not mirrored.
   add_executable(export_test test/export_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp src/exporter.cpp
-                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(export_test PRIVATE src)
   target_link_libraries(export_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME export COMMAND export_test)
@@ -318,7 +318,7 @@ if(DAEDALCAD_FILLET_TESTS)
   # Exact STEP: written with OpenCASCADE, read back with it (only when DaedalCAD is built with it).
   if(DAEDALCAD_OCCT_LIBS)
     add_executable(exact_test test/exact_test.cpp src/exactstep.cpp src/stepexport.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp
-                   src/generators.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                   src/generators.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
     target_include_directories(exact_test PRIVATE src)
     target_include_directories(exact_test SYSTEM PRIVATE ${DAEDALCAD_OCCT_INCLUDE})
     target_compile_definitions(exact_test PRIVATE DAEDALCAD_WITH_OCCT)
@@ -331,24 +331,24 @@ if(DAEDALCAD_FILLET_TESTS)
   option(DAEDALCAD_BENCHMARK "Build daedal_benchmark" OFF)
   if(DAEDALCAD_BENCHMARK)
     add_executable(daedal_benchmark tools/benchmark.cpp src/pickindex.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp
-                   src/sculpt.cpp src/generators.cpp src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                   src/sculpt.cpp src/generators.cpp src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
     target_include_directories(daedal_benchmark PRIVATE src)
     target_link_libraries(daedal_benchmark PRIVATE manifold Qt6::Widgets)
   endif()
   add_executable(pickindex_test test/pickindex_test.cpp src/pickindex.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp src/exporter.cpp
-                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(pickindex_test PRIVATE src)
   target_link_libraries(pickindex_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME pickindex_test COMMAND pickindex_test)
   add_executable(modelling_test test/modelling_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp src/exporter.cpp
-                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(modelling_test PRIVATE src)
   target_link_libraries(modelling_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME modelling COMMAND modelling_test)
   set_tests_properties(modelling PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # STEP: read back, every face flat, every edge used twice, the faces enclose the part's volume.
   add_executable(step_test test/step_test.cpp src/stepexport.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(step_test PRIVATE src)
   target_link_libraries(step_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME step COMMAND step_test)
@@ -356,7 +356,7 @@ if(DAEDALCAD_FILLET_TESTS)
 
   # Big groups: drawn without merging, built side by side, twists refined along their length.
   add_executable(group_speed_test test/group_speed_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(group_speed_test PRIVATE src)
   target_link_libraries(group_speed_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME group_speed COMMAND group_speed_test)
@@ -364,7 +364,7 @@ if(DAEDALCAD_FILLET_TESTS)
 
   # Hollow with open sides: the opening takes only the wall between the inside and that side.
   add_executable(hollow_test test/hollow_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(hollow_test PRIVATE src)
   target_link_libraries(hollow_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME hollow COMMAND hollow_test)
@@ -372,7 +372,7 @@ if(DAEDALCAD_FILLET_TESTS)
 
   # Assembly mode's parts: membership through groups, and parts following group, ungroup and copies.
   add_executable(parts_test test/parts_test.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(parts_test PRIVATE src)
   target_link_libraries(parts_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME parts COMMAND parts_test)
@@ -380,7 +380,7 @@ if(DAEDALCAD_FILLET_TESTS)
 
   # Technical drawings: views, hidden lines, holes, dimensions, filament estimate, files.
   add_executable(drawing_test test/drawing_test.cpp src/drawing.cpp src/document.cpp src/evaluator.cpp src/effects.cpp src/lattice.cpp src/sculpt.cpp src/generators.cpp
-                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp)
+                 src/exporter.cpp src/surfacefillet.cpp src/edgefillet.cpp src/textshape.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(drawing_test PRIVATE src)
   target_link_libraries(drawing_test PRIVATE manifold Qt6::Widgets)
   add_test(NAME drawing COMMAND drawing_test)
@@ -396,6 +396,13 @@ if(DAEDALCAD_FILLET_TESTS)
   target_include_directories(rename_test PRIVATE src)
   target_link_libraries(rename_test PRIVATE Qt6::Core)
   add_test(NAME rename COMMAND rename_test)
+
+  # Tracing pictures into 2D outlines.
+  add_executable(imagetrace_test test/imagetrace_test.cpp src/shape2d.cpp src/imagetrace.cpp)
+  target_include_directories(imagetrace_test PRIVATE src)
+  target_link_libraries(imagetrace_test PRIVATE Qt6::Widgets manifold)
+  add_test(NAME imagetrace COMMAND imagetrace_test)
+  set_tests_properties(imagetrace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
   # Import: deflate, 3MF objects and parts (units, transforms, parts files, slicer settings), OBJ.
   add_executable(meshimport_test test/meshimport_test.cpp src/meshimport.cpp)

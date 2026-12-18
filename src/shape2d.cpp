@@ -1,4 +1,5 @@
 #include "shape2d.h"
+#include "imagetrace.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -27,6 +28,9 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
+#include <QSlider>
+#include <QTimer>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -386,7 +390,8 @@ QString synthvgPathFor(const QString& svgPath) {
 namespace {
 
 bool writeSynthvg(const QString& path, const QString& name, const QColor& color, const QVector<Shape2DContour>& contours,
-                  const QPointF& origin, const QMap<int, double>& levelHeights, const QVector<QLineF>& measures) {
+                  const QPointF& origin, const QMap<int, double>& levelHeights, const QVector<QLineF>& measures,
+                  const QJsonObject& background = {}) {
   QJsonObject root;
   root["name"] = name;
   root["color"] = color.name(QColor::HexRgb);
@@ -419,10 +424,28 @@ bool writeSynthvg(const QString& path, const QString& name, const QColor& color,
   QJsonArray lines;
   for (const QLineF& line : measures) lines.append(QJsonArray{line.x1(), line.y1(), line.x2(), line.y2()});
   if (!lines.isEmpty()) root["measurements"] = lines;
+  // The picture under the grid (editor only, like the measurements).
+  if (!background.isEmpty()) root["background"] = background;
   QSaveFile file(path);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
   file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
   return file.commit();
+}
+
+// The background picture a shape was saved with; the file is found beside the .synthvg first.
+bool readSynthvgBackground(const QString& path, QString* file, QRectF* rect, double* opacity, bool* shown) {
+  QFile in(path);
+  if (!in.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+  const QJsonObject background = QJsonDocument::fromJson(in.readAll()).object()["background"].toObject();
+  const QString name = background["file"].toString();
+  if (name.isEmpty()) return false;
+  const QString beside = QFileInfo(path).absoluteDir().absoluteFilePath(QFileInfo(name).fileName());
+  *file = QFileInfo::exists(beside) ? beside : name;
+  *rect = QRectF(background["x"].toDouble(), background["y"].toDouble(), background["width"].toDouble(100),
+                 background["height"].toDouble(100));
+  *opacity = background["opacity"].toDouble(0.5);
+  *shown = background["show"].toBool(true);
+  return QFileInfo::exists(*file) && rect->isValid();
 }
 
 }  // namespace
@@ -2457,6 +2480,85 @@ class Shape2DEditorWidget : public QWidget {
     notify();
     update();
   }
+  // --- background image -----------------------------------------------------------------------------
+  // A picture under the grid to draw over or trace. rect: where it sits, in mm with Y up.
+  bool hasBackdrop() const { return !backdropImage.isNull(); }
+  const QImage& backdrop() const { return backdropImage; }
+  QString backdropPath() const { return backdropFile; }
+  QRectF backdropRect() const { return backdropArea; }
+  double backdropOpacity() const { return backdropAlpha; }
+  bool backdropShown() const { return backdropVisible; }
+  // A new picture is 100 mm on its longest side, centred on 0,0, unless `rect` says where it goes.
+  bool loadBackdrop(const QString& path, const QRectF& rect = QRectF(), double opacity = 0.5, bool shown = true) {
+    QImage image(path);
+    if (image.isNull()) return false;
+    backdropImage = image;
+    backdropPixmap = QPixmap::fromImage(image);
+    backdropFile = QFileInfo(path).absoluteFilePath();
+    if (rect.isValid()) {
+      backdropArea = rect;
+    } else {
+      const double scale = 100.0 / std::max(image.width(), image.height());
+      const QSizeF size(image.width() * scale, image.height() * scale);
+      backdropArea = QRectF(QPointF(-size.width() / 2, -size.height() / 2), size);
+      frameRect(backdropArea);
+      dirty = true;
+    }
+    backdropAlpha = std::clamp(opacity, 0.05, 1.0);
+    backdropVisible = shown;
+    update();
+    return true;
+  }
+  void setBackdropRect(const QRectF& rect) {
+    if (!rect.isValid() || rect == backdropArea) return;
+    backdropArea = rect;
+    dirty = true;
+    update();
+  }
+  void setBackdropOpacity(double opacity) {
+    backdropAlpha = std::clamp(opacity, 0.05, 1.0);
+    dirty = true;
+    update();
+  }
+  void setBackdropShown(bool on) {
+    backdropVisible = on;
+    dirty = true;
+    update();
+  }
+  void clearBackdrop() {
+    if (!hasBackdrop()) return;
+    backdropImage = QImage();
+    backdropPixmap = QPixmap();
+    backdropFile.clear();
+    previewContours.clear();
+    dirty = true;
+    update();
+  }
+  void frameBackdrop() {
+    if (hasBackdrop()) frameRect(backdropArea);
+    update();
+  }
+  // Outlines traced from the picture: added on this layer where the picture shows them, selected.
+  void addTraced(QVector<Shape2DContour> found) {
+    previewContours.clear();
+    if (found.isEmpty()) {
+      update();
+      return;
+    }
+    pushUndo();
+    if (drawMode) setDrawMode(false);
+    placeNew(found, currentLayer, -1);
+    addAndSelect(found);
+    int holes = 0;
+    for (const Shape2DContour& contour : found) holes += contour.hole ? 1 : 0;
+    updateStatus(QStringLiteral("Traced %1 outline%2%3 from the picture. They are selected: drag them, or Merge, Cut and round them like any shape.")
+                     .arg(found.size())
+                     .arg(found.size() == 1 ? QString() : QStringLiteral("s"))
+                     .arg(holes ? QStringLiteral(" (%1 hole%2)").arg(holes).arg(holes == 1 ? QString() : QStringLiteral("s")) : QString()));
+    notify();
+    update();
+  }
+
   void selectAllOnLayer() {
     QList<int> ids;
     for (int i = 0; i < contours.size(); ++i)
@@ -2571,6 +2673,16 @@ class Shape2DEditorWidget : public QWidget {
     painter.fillRect(rect(), QColor("#0f1318"));
     painter.setRenderHint(QPainter::Antialiasing);
     const QTransform toScreen = screenTransform();
+    // The background picture, under the grid.
+    if (backdropVisible && !backdropPixmap.isNull()) {
+      painter.save();
+      painter.setOpacity(backdropAlpha);
+      painter.setRenderHint(QPainter::SmoothPixmapTransform);
+      const QPointF corner = worldToScreen(QPointF(backdropArea.left(), backdropArea.bottom()));
+      painter.drawPixmap(QRectF(corner, QSizeF(backdropArea.width() * zoom, backdropArea.height() * zoom)), backdropPixmap,
+                         QRectF(backdropPixmap.rect()));
+      painter.restore();
+    }
     const QPointF origin = worldToScreen(QPointF(0, 0));
     const double gridPx = gridStep * zoom;
     int skip = 1;
@@ -3465,10 +3577,16 @@ class Shape2DEditorWidget : public QWidget {
   QPointF snapPoint(const QPointF& p) const {
     return QPointF(std::round(p.x() / gridStep) * gridStep, std::round(p.y() / gridStep) * gridStep);
   }
+  void frameRect(const QRectF& all) {
+    if (all.isNull() || width() < 10 || height() < 10) return;
+    pan = all.center();
+    zoom = std::clamp(std::min((width() - 120) / std::max(all.width(), 1.0), (height() - 160) / std::max(all.height(), 1.0)), 0.25, 400.0);
+  }
   void frameAll() {
     QRectF all;
     for (const Shape2DContour& contour : contours)
       if (contour.nodes.size() >= 2) all = all.isNull() ? contourBounds(contour) : all.united(contourBounds(contour));
+    if (hasBackdrop() && backdropVisible) all = all.isNull() ? backdropArea : all.united(backdropArea);
     if (all.isNull() || width() < 10 || height() < 10) return;
     pan = all.center();
     const double fit = std::min((width() - 120) / std::max(all.width(), 1.0), (height() - 160) / std::max(all.height(), 1.0));
@@ -3911,6 +4029,12 @@ class Shape2DEditorWidget : public QWidget {
   QPointF boxStart;
   QPointF boxEnd;
   QVector<Shape2DContour> previewContours;
+  QImage backdropImage;
+  QPixmap backdropPixmap;
+  QString backdropFile;
+  QRectF backdropArea;
+  double backdropAlpha = 0.5;
+  bool backdropVisible = true;
   QVector<QLineF> measures;
   int selectedMeasure = -1;
   int currentLayer = 1;
@@ -4101,6 +4225,10 @@ Shape2DEditorDialog::Shape2DEditorDialog(QWidget* parent, const QString& library
   editRow->addWidget(snapBends);
   editRow->addWidget(colorButton);
   editRow->addWidget(importSvg);
+  auto* imageButton = new QPushButton(QStringLiteral("Image…"), this);
+  imageButton->setToolTip(QStringLiteral("Put a picture under the grid to draw over, or trace it into outlines."));
+  editRow->addWidget(imageButton);
+  connect(imageButton, &QPushButton::clicked, this, [this] { openImagePanel(); });
   editRow->addStretch(1);
   editRow->addWidget(save);
   root->addLayout(editRow);
@@ -4616,6 +4744,12 @@ Shape2DEditorDialog::Shape2DEditorDialog(QWidget* parent, const QString& library
       if (!haveOrigin) haveOrigin = readSvgCenter(existing, &origin);
       editor->setContours(loaded, heights);
       editor->setMeasureLines(lines);
+      QString pictureFile;
+      QRectF pictureRect;
+      double pictureOpacity = 0.5;
+      bool pictureShown = true;
+      if (fromSteps && readSynthvgBackground(steps, &pictureFile, &pictureRect, &pictureOpacity, &pictureShown))
+        editor->loadBackdrop(pictureFile, pictureRect, pictureOpacity, pictureShown);
       editor->setInk(ink);
       editor->markClean();
       paintSwatch(ink);
@@ -4722,6 +4856,224 @@ void Shape2DEditorDialog::openRepeat() {
   editor->setFocus();
 }
 
+void Shape2DEditorDialog::openImagePanel() {
+  if (imagePanel) {
+    if (imagePanelSync) imagePanelSync();
+    imagePanel->show();
+    imagePanel->raise();
+    imagePanel->activateWindow();
+    return;
+  }
+  auto* box = new QDialog(this, Qt::Tool);
+  imagePanel = box;
+  box->setWindowTitle(QStringLiteral("Image"));
+  auto* layout = new QVBoxLayout(box);
+
+  auto* pictureTitle = new QLabel(QStringLiteral("<b>Picture under the grid</b>"), box);
+  layout->addWidget(pictureTitle);
+  auto* fileRow = new QHBoxLayout();
+  auto* load = new QPushButton(QStringLiteral("Load picture…"), box);
+  auto* remove = new QPushButton(QStringLiteral("Remove"), box);
+  fileRow->addWidget(load);
+  fileRow->addWidget(remove);
+  fileRow->addStretch(1);
+  layout->addLayout(fileRow);
+  auto* fileName = new QLabel(box);
+  fileName->setStyleSheet(QStringLiteral("color: #99a5b3;"));
+  fileName->setWordWrap(true);
+  layout->addWidget(fileName);
+
+  auto* place = new QFormLayout();
+  auto* shown = new QCheckBox(QStringLiteral("Show the picture"), box);
+  auto* opacity = new QSlider(Qt::Horizontal, box);
+  opacity->setRange(5, 100);
+  auto number = [box](double low, double high) {
+    auto* spin = new QDoubleSpinBox(box);
+    spin->setRange(low, high);
+    spin->setDecimals(2);
+    spin->setSuffix(QStringLiteral(" mm"));
+    spin->setKeyboardTracking(false);
+    return spin;
+  };
+  auto* widthSpin = number(0.1, 100000);
+  auto* heightSpin = number(0.1, 100000);
+  auto* centreX = number(-100000, 100000);
+  auto* centreY = number(-100000, 100000);
+  place->addRow(QString(), shown);
+  place->addRow(QStringLiteral("See-through"), opacity);
+  place->addRow(QStringLiteral("Width"), widthSpin);
+  place->addRow(QStringLiteral("Height"), heightSpin);
+  place->addRow(QStringLiteral("Centre X"), centreX);
+  place->addRow(QStringLiteral("Centre Y"), centreY);
+  layout->addLayout(place);
+  auto* placeNote = new QLabel(QStringLiteral("Width and height keep the picture's shape. Measure something in it whose size you know "
+                                              "and set the width to match, so the drawing comes out at the right size."),
+                               box);
+  placeNote->setWordWrap(true);
+  placeNote->setStyleSheet(QStringLiteral("color: #99a5b3;"));
+  layout->addWidget(placeNote);
+
+  auto* traceTitle = new QLabel(QStringLiteral("<b>Trace into outlines</b>"), box);
+  layout->addSpacing(8);
+  layout->addWidget(traceTitle);
+  auto* trace = new QFormLayout();
+  auto* which = new QComboBox(box);
+  which->addItems({QStringLiteral("Dark parts"), QStringLiteral("Light parts")});
+  auto* threshold = new QSlider(Qt::Horizontal, box);
+  threshold->setRange(1, 254);
+  threshold->setValue(128);
+  threshold->setToolTip(QStringLiteral("How dark a part must be to count (or how light, when tracing the light parts)."));
+  auto* smooth = new QSpinBox(box);
+  smooth->setRange(0, 10);
+  smooth->setValue(1);
+  smooth->setToolTip(QStringLiteral("Blurs the picture a little first: smooths jagged and noisy edges."));
+  auto* detail = new QSlider(Qt::Horizontal, box);
+  detail->setRange(1, 10);
+  detail->setValue(7);
+  detail->setToolTip(QStringLiteral("Right: follows every bump of the edge, with many nodes. Left: fewer nodes, simpler outlines."));
+  auto* speckle = new QDoubleSpinBox(box);
+  speckle->setRange(0, 50);
+  speckle->setDecimals(2);
+  speckle->setSingleStep(0.1);
+  speckle->setValue(0.5);
+  speckle->setSuffix(QStringLiteral(" mm"));
+  speckle->setToolTip(QStringLiteral("Spots and holes smaller than this across are left out."));
+  auto* curves = new QCheckBox(QStringLiteral("Smooth curves (sharp corners stay sharp)"), box);
+  curves->setChecked(true);
+  auto* preview = new QCheckBox(QStringLiteral("Show the outlines before adding them"), box);
+  preview->setChecked(true);
+  trace->addRow(QStringLiteral("Trace"), which);
+  trace->addRow(QStringLiteral("Threshold"), threshold);
+  trace->addRow(QStringLiteral("Smooth"), smooth);
+  trace->addRow(QStringLiteral("Detail"), detail);
+  trace->addRow(QStringLiteral("Leave out spots under"), speckle);
+  trace->addRow(QString(), curves);
+  trace->addRow(QString(), preview);
+  layout->addLayout(trace);
+  auto* result = new QLabel(box);
+  result->setStyleSheet(QStringLiteral("color: #99a5b3;"));
+  result->setWordWrap(true);
+  layout->addWidget(result);
+  auto* add = new QPushButton(QStringLiteral("Add outlines"), box);
+  add->setToolTip(QStringLiteral("Adds the traced outlines to this layer, where the picture shows them."));
+  layout->addWidget(add, 0, Qt::AlignRight);
+  layout->addStretch(1);
+
+  auto traced = [=, this]() -> QVector<Shape2DContour> {
+    if (!editor->hasBackdrop()) return {};
+    shape2d::TraceOptions options;
+    options.light = which->currentIndex() == 1;
+    options.threshold = threshold->value();
+    options.smooth = smooth->value();
+    options.detail = 0.3 + (10 - detail->value()) * 0.4;
+    options.speckle = speckle->value();
+    options.curves = curves->isChecked();
+    return shape2d::traceImage(editor->backdrop(), editor->backdropRect(), options);
+  };
+  auto* later = new QTimer(box);
+  later->setSingleShot(true);
+  later->setInterval(150);
+  auto showTrace = [=, this] {
+    if (!editor->hasBackdrop()) {
+      editor->setPreview({});
+      result->setText(QStringLiteral("Load a picture to trace it."));
+      return;
+    }
+    const QVector<Shape2DContour> found = traced();
+    int nodes = 0, holes = 0;
+    for (const Shape2DContour& contour : found) {
+      nodes += contour.nodes.size();
+      holes += contour.hole ? 1 : 0;
+    }
+    result->setText(found.isEmpty() ? QStringLiteral("Nothing to trace at this threshold.")
+                                    : QStringLiteral("%1 outline%2 (%3 hole%4), %L5 nodes.")
+                                          .arg(found.size())
+                                          .arg(found.size() == 1 ? QString() : QStringLiteral("s"))
+                                          .arg(holes)
+                                          .arg(holes == 1 ? QString() : QStringLiteral("s"))
+                                          .arg(nodes));
+    editor->setPreview(preview->isChecked() ? found : QVector<Shape2DContour>());
+  };
+  connect(later, &QTimer::timeout, box, showTrace);
+  auto retrace = [later] { later->start(); };
+
+  // The controls follow the editor; editing them moves the picture.
+  auto sync = [=, this] {
+    const bool have = editor->hasBackdrop();
+    for (QWidget* w : std::initializer_list<QWidget*>{remove, shown, opacity, widthSpin, heightSpin, centreX, centreY, which, threshold,
+                                                      smooth, detail, speckle, curves, preview, add})
+      w->setEnabled(have);
+    fileName->setText(have ? QDir::toNativeSeparators(editor->backdropPath())
+                           : QStringLiteral("No picture yet. PNG, JPG, BMP and GIF work; a clear drawing or logo on a plain background traces best."));
+    const QRectF r = editor->backdropRect();
+    for (QWidget* w : std::initializer_list<QWidget*>{shown, opacity, widthSpin, heightSpin, centreX, centreY}) w->blockSignals(true);
+    shown->setChecked(!have || editor->backdropShown());
+    opacity->setValue(static_cast<int>(std::lround(editor->backdropOpacity() * 100)));
+    widthSpin->setValue(have ? r.width() : 100);
+    heightSpin->setValue(have ? r.height() : 100);
+    centreX->setValue(have ? r.center().x() : 0);
+    centreY->setValue(have ? r.center().y() : 0);
+    for (QWidget* w : std::initializer_list<QWidget*>{shown, opacity, widthSpin, heightSpin, centreX, centreY}) w->blockSignals(false);
+    retrace();
+  };
+  auto placeAt = [=, this](double width, double height) {
+    const QPointF centre(centreX->value(), centreY->value());
+    editor->setBackdropRect(QRectF(centre.x() - width / 2, centre.y() - height / 2, width, height));
+    sync();
+  };
+  auto choose = [=, this] {
+    QSettings settings;
+    const QString start = settings.value(QStringLiteral("shape2dEditor/imageDir"), QDir::homePath()).toString();
+    const QString path = QFileDialog::getOpenFileName(box, QStringLiteral("Load picture"), start,
+                                                      QStringLiteral("Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.PNG *.JPG *.JPEG *.BMP *.GIF *.WEBP)"));
+    if (path.isEmpty()) return;
+    settings.setValue(QStringLiteral("shape2dEditor/imageDir"), QFileInfo(path).absolutePath());
+    if (!editor->loadBackdrop(path)) {
+      status->setText(QStringLiteral("Could not read that picture."));
+      return;
+    }
+    status->setText(QStringLiteral("Picture loaded, 100 mm on its longest side. Set its real width in the Image window."));
+    sync();
+  };
+  connect(load, &QPushButton::clicked, box, choose);
+  connect(remove, &QPushButton::clicked, box, [=, this] {
+    editor->clearBackdrop();
+    sync();
+  });
+  connect(shown, &QCheckBox::toggled, box, [=, this](bool on) { editor->setBackdropShown(on); });
+  connect(opacity, &QSlider::valueChanged, box, [=, this](int value) { editor->setBackdropOpacity(value / 100.0); });
+  connect(widthSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), box, [=, this](double width) {
+    const QRectF r = editor->backdropRect();
+    placeAt(width, width * r.height() / std::max(r.width(), 1e-9));
+  });
+  connect(heightSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), box, [=, this](double height) {
+    const QRectF r = editor->backdropRect();
+    placeAt(height * r.width() / std::max(r.height(), 1e-9), height);
+  });
+  for (QDoubleSpinBox* spin : {centreX, centreY})
+    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), box, [=, this] {
+      const QRectF r = editor->backdropRect();
+      placeAt(r.width(), r.height());
+    });
+  connect(which, qOverload<int>(&QComboBox::currentIndexChanged), box, retrace);
+  for (QSlider* slider : {threshold, detail}) connect(slider, &QSlider::valueChanged, box, retrace);
+  connect(smooth, qOverload<int>(&QSpinBox::valueChanged), box, retrace);
+  connect(speckle, qOverload<double>(&QDoubleSpinBox::valueChanged), box, retrace);
+  for (QCheckBox* check : {curves, preview}) connect(check, &QCheckBox::toggled, box, retrace);
+  connect(add, &QPushButton::clicked, box, [=, this] {
+    later->stop();
+    editor->addTraced(traced());
+    result->setText(QStringLiteral("Added. Change a setting to trace again."));
+    editor->setFocus();
+  });
+  connect(box, &QDialog::finished, this, [this] { editor->setPreview({}); });
+  imagePanelSync = sync;
+  sync();
+  box->resize(380, box->sizeHint().height());
+  box->show();
+  if (!editor->hasBackdrop()) choose();
+}
+
 void Shape2DEditorDialog::done(int result) {
   QSettings().setValue(QStringLiteral("shape2dEditor/geometry"), saveGeometry());
   if (editor && editor->isDirty()) {
@@ -4795,7 +5147,30 @@ bool Shape2DEditorDialog::saveShape() {
   }
   origin = written;
   haveOrigin = true;
-  if (!writeSynthvg(stepsPath, name, editor->inkColor(), contours, origin, editor->levelHeightMap(), editor->measureLines())) {
+  // The background picture goes into the shape's folder, so it is there the next time.
+  QJsonObject background;
+  QString keptPicture;
+  if (editor->hasBackdrop()) {
+    const QString source = editor->backdropPath();
+    QString suffix = QFileInfo(source).suffix().toLower();
+    if (suffix.isEmpty()) suffix = QStringLiteral("png");
+    keptPicture = QDir(dirPath).absoluteFilePath(QStringLiteral("background.") + suffix);
+    if (QDir::cleanPath(source) != QDir::cleanPath(keptPicture)) {
+      QFile::remove(keptPicture);
+      if (!QFile::copy(source, keptPicture)) {
+        keptPicture = QDir(dirPath).absoluteFilePath(QStringLiteral("background.png"));
+        if (!editor->backdrop().save(keptPicture)) keptPicture.clear();
+      }
+    }
+    if (!keptPicture.isEmpty()) {
+      const QRectF r = editor->backdropRect();
+      background = QJsonObject{{"file", QFileInfo(keptPicture).fileName()}, {"x", r.x()}, {"y", r.y()}, {"width", r.width()},
+                               {"height", r.height()}, {"opacity", editor->backdropOpacity()}, {"show", editor->backdropShown()}};
+    }
+  }
+  for (const QFileInfo& info : QDir(dirPath).entryInfoList(QStringList{QStringLiteral("background.*")}, QDir::Files))
+    if (QDir::cleanPath(info.absoluteFilePath()) != QDir::cleanPath(keptPicture)) QFile::remove(info.absoluteFilePath());
+  if (!writeSynthvg(stepsPath, name, editor->inkColor(), contours, origin, editor->levelHeightMap(), editor->measureLines(), background)) {
     status->setText(QStringLiteral("Could not write that shape."));
     return false;
   }

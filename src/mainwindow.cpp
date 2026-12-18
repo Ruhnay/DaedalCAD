@@ -5977,7 +5977,12 @@ void MainWindow::showHelp() {
        "Draw a flat outline and save it as an SVG; place it on the bed from the 2D Shapes library and it becomes a solid you can size "
        "like any other part. Placed copies keep their own version: after editing a shape the app asks whether to update them.<br><br>"
        "<b>Import SVG…</b> adds the shapes of any SVG drawing, with its curves, outlines and holes; opening an SVG from elsewhere "
-       "reads it the same way, and saving keeps it as a new shape."},
+       "reads it the same way, and saving keeps it as a new shape.<br><br>"
+       "<b>Image…</b> puts a picture under the grid to draw over. Set its real width (measure something in it whose size you know), "
+       "move it and fade it; it is saved with the shape and comes back the next time you edit it. <b>Trace into outlines</b> turns "
+       "the dark (or light) parts of the picture into shapes with holes, right where the picture shows them: move the threshold "
+       "until the outlines look right, then <b>Add outlines</b>. Clear drawings and logos on a plain background trace best; "
+       "Smooth evens out jagged edges, Detail sets how many nodes, and small spots can be left out."},
       {"sculpt", "Sculpt",
        "Push and pull a shape's surface with brushes, like Blender's Sculpt Mode. Click <b>Sculpt</b> with nothing selected to "
        "start from a ball, cube, cylinder, slab or capsule; with one part selected it sculpts that part (a group or a part with "
