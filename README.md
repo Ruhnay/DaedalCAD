@@ -63,7 +63,8 @@ Put the result in place of the selected part or next to it, double-click it late
 ## Export and more
 
 - **STL** for one merged mesh. **OBJ** and **3MF** keep every part as its own named, coloured object, and groups can keep their part colours for multi-colour prints. **DXF** puts each part on its own layer.
-- **STEP** for other CAD programs, with true curved surfaces for shapes, fillets, text, 2D shapes, threads and bends. You can import STEP files too.
+- **STEP** for other CAD programs, with true curved surfaces for shapes, fillets, text, 2D shapes, threads and bends.
+- **Import** STL, 3MF and OBJ files from the File menu. Every object in a 3MF or OBJ becomes its own part, placed as in the file, with its name and colour; objects made of several parts come in as a group. STEP files import the same way.
 - **Export slice** writes a flat DXF of one cut, for laser cutters and the like.
 - **Technical drawings:** front, top, side and isometric views (first or third angle), hidden lines, dimensions, a title block and a filament estimate, as PDF, SVG, DXF or PNG.
 - **The view:** a view cube, Home, perspective or orthographic, and isometric. Every tool and command has a keyboard shortcut you can change.

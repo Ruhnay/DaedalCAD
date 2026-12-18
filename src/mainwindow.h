@@ -118,7 +118,9 @@ class MainWindow : public QMainWindow {
   void buildSplitPage();
   void loadSplitPage(bool recentre = false);
   void splitSelected();
-  void importStep();
+  void importModels();
+  void importStlFile(const QString& path);
+  void importMeshFile(const QString& path);
   struct StepLog {
     QPointer<QDialog> dialog;
     QPointer<QProgressBar> bar;

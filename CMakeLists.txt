@@ -90,6 +90,7 @@ add_executable(DaedalCAD
   src/effectdialog.cpp
   src/cloudsync.cpp
   src/exporter.cpp
+  src/meshimport.cpp
   src/stepexport.cpp
   src/exactstep.cpp
   src/drawing.cpp
@@ -395,4 +396,10 @@ if(DAEDALCAD_FILLET_TESTS)
   target_include_directories(rename_test PRIVATE src)
   target_link_libraries(rename_test PRIVATE Qt6::Core)
   add_test(NAME rename COMMAND rename_test)
+
+  # Import: deflate, 3MF objects and parts (units, transforms, parts files, slicer settings), OBJ.
+  add_executable(meshimport_test test/meshimport_test.cpp src/meshimport.cpp)
+  target_include_directories(meshimport_test PRIVATE src)
+  target_link_libraries(meshimport_test PRIVATE Qt6::Core Qt6::Gui)
+  add_test(NAME meshimport COMMAND meshimport_test)
 endif()

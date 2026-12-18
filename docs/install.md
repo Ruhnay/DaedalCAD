@@ -113,8 +113,8 @@ Later builds need only the last three lines. Configure again only when you chang
 the build configures again by itself when `CMakeLists.txt` changes.
 
 **e. OpenCASCADE (optional).** Without it the export menu says **STEP (faceted)** and there is no
-STEP import; with it, STEP has true cylinders, spheres and holes, and **File > Import STEP…**
-appears. Nothing else changes.
+STEP import; with it, STEP has true cylinders, spheres and holes, and **File > Import…** reads
+STEP files too. Nothing else changes.
 
 ```powershell
 git clone https://github.com/microsoft/vcpkg.git C:\vcpkg

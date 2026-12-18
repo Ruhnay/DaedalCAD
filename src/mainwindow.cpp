@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "meshimport.h"
 #include "appdirs.h"
 #include "updater.h"
 #include "startuplog.h"
@@ -3336,9 +3337,7 @@ void MainWindow::buildUi() {
   parts->setItemDelegate(new LibraryItemDelegate(parts));
   auto* partsWrap = new QWidget(this);
   auto* partsLayout = new QVBoxLayout(partsWrap);
-  auto* importStlButton = new QPushButton("Import STL…", partsWrap);
   partsLayout->addWidget(new QLabel("STL library", partsWrap));
-  partsLayout->addWidget(importStlButton);
 
   auto* partsSearch = new QLineEdit(partsWrap);
   partsSearch->setObjectName(QStringLiteral("partsSearch"));
@@ -3360,21 +3359,6 @@ void MainWindow::buildUi() {
   });
 
   partsLayout->addWidget(parts, 1);
-  connect(importStlButton, &QPushButton::clicked, this, [this] {
-    const QString start = partsDirectories.isEmpty() ? defaultAppdataPath(QStringLiteral("parts")) : partsDirectories.front();
-    const QString path = QFileDialog::getOpenFileName(this, "Import STL", start, "STL mesh (*.stl)");
-    if (!path.isEmpty()) {
-      const QString copied = copyStlBeside(path, defaultAppdataPath(QStringLiteral("parts")));
-      const QString used = copied.isEmpty() ? path : copied;
-      if (!copied.isEmpty()) refreshPartsLibrary();
-      const int n = static_cast<int>(doc.nodes.size());
-      importStlPart(used, ((n % 4) - 1.5) * 45.0, (n / 4 % 3) * 45.0);
-      if (copied.isEmpty())
-        status(QStringLiteral("Imported the STL, but could not copy it into the parts folder."));
-      else if (QDir::cleanPath(copied) != QDir::cleanPath(QFileInfo(path).absoluteFilePath()))
-        status(QStringLiteral("Imported %1 and copied it into the parts folder.").arg(QFileInfo(used).completeBaseName()));
-    }
-  });
   connect(parts, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
     if (!item) return;
     if (item->data(Qt::UserRole).toString() == QLatin1String("header")) {
@@ -4397,8 +4381,8 @@ void MainWindow::buildUi() {
   };
   addExportFormats(file->addMenu(QStringLiteral("Export")), false);
   addExportFormats(file->addMenu(QStringLiteral("Export selected object")), true);
+  file->addAction(QStringLiteral("Import…"), this, [this] { importModels(); });
   file->addAction("Import project…", this, [this] { importProject(); });
-  if (exact::available()) file->addAction(QStringLiteral("Import STEP…"), this, [this] { importStep(); });
   file->addAction("Open projects folder", this, [this] { openProjectsFolder(); });
   file->addAction("Export slice…", this, [this] { exportSlice(); });
   file->addAction("Technical drawing…", this, [this] { openDrawing(); });
@@ -5782,7 +5766,11 @@ void MainWindow::showHelp() {
        "(tick <b>Only open this window when a part is not exact</b> to see it only then).<br><br>"
        "When a build has no STEP support (the menu then reads <b>STEP (faceted)</b>), every part is written from its triangles: "
        "flat areas as single faces with shared edges, round surfaces as bands of narrow flat faces.<br><br>"
-       "<b>File &gt; Import STEP</b> puts every solid of a STEP file on the plate, with its names and colours, placed as in "
+       "<b>File &gt; Import</b> brings in STL, 3MF and OBJ files (several at once if you like). An STL also goes into your "
+       "STL library. Every object in a 3MF or OBJ becomes its own part with its name and colour, placed as in the file and "
+       "stood on the plate in the middle; an object made of several parts comes in as a group, and a slicer's negative "
+       "parts come in as holes. They are kept in Imported in your DaedalCAD data folder.<br><br>"
+       "A STEP file imports the same way: every solid of it goes on the plate, with its names and colours, placed as in "
        "the file and stood on the plate in the middle. They work like imported STLs here (move, turn, group, cut with holes), "
        "and a STEP export writes them exactly again. The file is copied into Imported\\STEP in your DaedalCAD data folder, so "
        "projects keep working when the original moves."},
@@ -9819,13 +9807,148 @@ void MainWindow::refreshPartsLibrary() {
 // colours and where the file puts it (the whole set stood on the plate, in the middle). Each is
 // drawn from a mesh made of it, and remembers the file, so the STEP export writes it exactly as it
 // came in. The file is copied to Documents\DaedalCAD\Imported\STEP, so it stays available.
-void MainWindow::importStep() {
+// File > Import: STL, 3MF and OBJ, and STEP when this build reads it. Several files at once.
+void MainWindow::importModels() {
   QSettings settings;
-  const QString start = settings.value(QStringLiteral("stepImportDir"), QDir::homePath()).toString();
-  const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Import STEP"), start, QStringLiteral("STEP (*.step *.stp *.STEP *.STP)"));
-  if (path.isEmpty()) return;
-  settings.setValue(QStringLiteral("stepImportDir"), QFileInfo(path).absolutePath());
-  importStepFile(path);
+  const QString start = settings.value(QStringLiteral("modelImportDir"),
+                                       settings.value(QStringLiteral("stepImportDir"), QDir::homePath()))
+                            .toString();
+  const bool step = exact::available();
+  QStringList patterns{QStringLiteral("*.stl"), QStringLiteral("*.3mf"), QStringLiteral("*.obj")};
+  if (step) patterns << QStringLiteral("*.step") << QStringLiteral("*.stp");
+  QStringList both = patterns;
+  for (const QString& pattern : patterns) both << pattern.toUpper();
+  QStringList filters{QStringLiteral("3D models (%1)").arg(both.join(QLatin1Char(' '))), QStringLiteral("STL (*.stl *.STL)"),
+                      QStringLiteral("3MF (*.3mf *.3MF)"), QStringLiteral("OBJ (*.obj *.OBJ)")};
+  if (step) filters << QStringLiteral("STEP (*.step *.stp *.STEP *.STP)");
+  const QStringList paths = QFileDialog::getOpenFileNames(this, QStringLiteral("Import"), start, filters.join(QStringLiteral(";;")));
+  if (paths.isEmpty()) return;
+  settings.setValue(QStringLiteral("modelImportDir"), QFileInfo(paths.front()).absolutePath());
+  for (const QString& path : paths) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("stl")) importStlFile(path);
+    else if (suffix == QLatin1String("3mf") || suffix == QLatin1String("obj")) importMeshFile(path);
+    else if (step && (suffix == QLatin1String("step") || suffix == QLatin1String("stp"))) importStepFile(path);
+    else status(QStringLiteral("%1 is not a file DaedalCAD can import.").arg(QFileInfo(path).fileName()));
+  }
+}
+
+// An STL is also copied into the parts folder, so it shows up in the STL library.
+void MainWindow::importStlFile(const QString& path) {
+  const QString copied = copyStlBeside(path, defaultAppdataPath(QStringLiteral("parts")));
+  const QString used = copied.isEmpty() ? path : copied;
+  if (!copied.isEmpty()) refreshPartsLibrary();
+  const int n = static_cast<int>(doc.nodes.size());
+  importStlPart(used, ((n % 4) - 1.5) * 45.0, (n / 4 % 3) * 45.0);
+  if (copied.isEmpty())
+    status(QStringLiteral("Imported the STL, but could not copy it into the parts folder."));
+  else if (QDir::cleanPath(copied) != QDir::cleanPath(QFileInfo(path).absoluteFilePath()))
+    status(QStringLiteral("Imported %1 and copied it into the parts folder.").arg(QFileInfo(used).completeBaseName()));
+}
+
+namespace {
+bool writeTrianglesStl(const QString& path, const std::vector<float>& triangles) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) return false;
+  file.write(QByteArray(80, 0));
+  const quint32 count = static_cast<quint32>(triangles.size() / 9);
+  file.write(reinterpret_cast<const char*>(&count), 4);
+  const float normal[3] = {0, 0, 0};
+  for (size_t i = 0; i + 8 < triangles.size(); i += 9) {
+    file.write(reinterpret_cast<const char*>(normal), 12);
+    file.write(reinterpret_cast<const char*>(&triangles[i]), 36);
+    file.write("\0\0", 2);
+  }
+  return file.commit();
+}
+}  // namespace
+
+// 3MF and OBJ: every object of the file becomes a part (an object made of several parts, a group),
+// placed as in the file and stood on the plate in the middle. Each is kept as an STL in Imported,
+// so projects keep working when the original moves.
+void MainWindow::importMeshFile(const QString& path) {
+  const QString suffix = QFileInfo(path).suffix().toLower();
+  const bool threeMf = suffix == QLatin1String("3mf");
+  const QString kind = threeMf ? QStringLiteral("3MF") : QStringLiteral("OBJ");
+  std::vector<meshimport::Object> objects;
+  QString error;
+  bool ok = false;
+  status(QStringLiteral("Reading %1…").arg(QFileInfo(path).fileName()));
+  runBusyOrNow([&] { ok = threeMf ? meshimport::read3mf(path, &objects, &error) : meshimport::readObj(path, &objects, &error); }, true);
+  if (!ok) {
+    QMessageBox::warning(this, QStringLiteral("Import %1").arg(kind), error.isEmpty() ? QStringLiteral("Could not read that file.") : error);
+    return;
+  }
+  const QString stem = sanitizeProjectName(QFileInfo(path).completeBaseName()).replace(QLatin1Char(' '), QLatin1Char('_'));
+  const QString folder = QDir(defaultAppdataPath(QStringLiteral("Imported"))).filePath(
+      QStringLiteral("%1/%2-%3").arg(kind, stem, QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"))));
+  if (!QDir().mkpath(folder)) {
+    QMessageBox::warning(this, QStringLiteral("Import %1").arg(kind), QStringLiteral("Could not create %1.").arg(QDir::toNativeSeparators(folder)));
+    return;
+  }
+  // The whole file's box, to stand it on the plate in the middle.
+  double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+  for (const auto& object : objects)
+    for (const auto& piece : object.pieces)
+      for (size_t i = 0; i + 2 < piece.triangles.size(); i += 3)
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = std::min(lo[a], static_cast<double>(piece.triangles[i + static_cast<size_t>(a)]));
+          hi[a] = std::max(hi[a], static_cast<double>(piece.triangles[i + static_cast<size_t>(a)]));
+        }
+  const double shift[3] = {-(lo[0] + hi[0]) * 0.5, -(lo[1] + hi[1]) * 0.5, doc.workplaneZ - lo[2]};
+  pushUndo();
+  QStringList made;
+  int written = 0;
+  for (const auto& object : objects) {
+    QStringList ids;
+    QList<QRgb> colours;
+    for (const auto& piece : object.pieces) {
+      const QString stl = QDir(folder).filePath(QStringLiteral("part-%1.stl").arg(++written));
+      if (!writeTrianglesStl(stl, piece.triangles)) continue;
+      double plo[3] = {1e300, 1e300, 1e300}, phi[3] = {-1e300, -1e300, -1e300};
+      for (size_t i = 0; i + 2 < piece.triangles.size(); i += 3)
+        for (int a = 0; a < 3; ++a) {
+          plo[a] = std::min(plo[a], static_cast<double>(piece.triangles[i + static_cast<size_t>(a)]));
+          phi[a] = std::max(phi[a], static_cast<double>(piece.triangles[i + static_cast<size_t>(a)]));
+        }
+      Node node;
+      node.id = newId();
+      node.kind = Node::Kind::Shape;
+      node.shape = QStringLiteral("stl");
+      node.meshPath = stl;
+      node.name = piece.name;
+      node.hole = piece.hole;
+      node.color = piece.hasColor ? piece.color : QColor("#9aa7b2");
+      // The mesh is centred on its box when it is loaded, so the part sits at the box's centre.
+      for (int a = 0; a < 3; ++a) node.pos[a] = (plo[a] + phi[a]) * 0.5 + shift[a];
+      tidyPlacement(node);
+      if (!piece.hole && !colours.contains(node.color.rgb())) colours << node.color.rgb();
+      doc.nodes.push_back(node);
+      ids << node.id;
+    }
+    if (ids.size() > 1 && doc.groupSelected(ids, nullptr)) {
+      Node& group = doc.nodes.back();
+      group.name = object.name;
+      group.multiColor = colours.size() > 1;
+      made << group.id;
+    } else {
+      made << ids;
+    }
+  }
+  if (made.isEmpty()) {
+    undo();
+    status(QStringLiteral("Nothing could be imported from that file."));
+    return;
+  }
+  selection = made;
+  view->focusOn(selection);
+  refreshTree();
+  loadInspector();
+  refreshScene(false);
+  status(QStringLiteral("Imported %1 object%2 from %3.")
+             .arg(made.size())
+             .arg(made.size() == 1 ? QString() : QStringLiteral("s"))
+             .arg(QFileInfo(path).fileName()));
 }
 
 void MainWindow::importStepFile(const QString& path) {

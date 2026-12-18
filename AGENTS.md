@@ -61,6 +61,7 @@ Do not suggest or build these:
 | `src/surfacefillet.*`, `edgefillet.*`, `fillet_geom.h` | Fillets |
 | `src/sculpt*`, `lattice*`, `effects*`, `shape2d.*`, `textshape.*` | Sculpt window, lattices, textures and other effects, 2D shapes, text |
 | `src/exporter.*`, `stepexport.*`, `exactstep.*`, `drawing*` | STL/OBJ/3MF/DXF, STEP (faceted and exact), technical drawings |
+| `src/meshimport.*` | 3MF and OBJ import (File > Import), with its own small ZIP and deflate reader |
 | `src/cloudsync.*` | CloudSync client for the DaedalSync server |
 | `src/updater.*` | Updates from GitHub releases |
 | `test/` | Regression tests |
