@@ -39,6 +39,13 @@ bool readStep(const QString&, std::vector<ImportedPart>*, QString* error) {
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
@@ -114,6 +121,10 @@ bool readStep(const QString&, std::vector<ImportedPart>*, QString* error) {
 #include <algorithm>
 #include <cmath>
 #include <functional>
+
+#include <manifold/polygon.h>
+
+#include "polysweep.h"
 #include <map>
 #include <mutex>
 
@@ -2484,6 +2495,196 @@ bool loadStep(const QString& path, std::vector<StepPart>* parts, QString* error)
   return true;
 }
 
+// --- Turning a solid into triangles ---------------------------------------------------------------
+// Curved faces go to OpenCASCADE's mesher. Flat faces are triangulated here from their outlines: the
+// mesher takes minutes and gigabytes on a flat face with thousands of holes (a circuit board with
+// its vias), where the outline alone is all a flat face needs.
+
+// Points along an edge, in the edge's own direction: the ones the mesher put on it for a curved
+// face next to it (so the two faces meet without a gap), or else worked out here, once per edge.
+const std::vector<gp_Pnt>& edgePoints(const TopoDS_Edge& edge, const TopoDS_Face& face, const TopTools_IndexedMapOfShape& edges,
+                                      const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces, std::vector<std::vector<gp_Pnt>>& known,
+                                      double deflection, double angle) {
+  std::vector<gp_Pnt>& out = known[static_cast<size_t>(edges.FindIndex(edge))];
+  if (!out.empty()) return out;
+  if (edgeFaces.Contains(edge)) {
+    for (TopTools_ListOfShape::Iterator it(edgeFaces.FindFromKey(edge)); it.More(); it.Next()) {
+      const TopoDS_Face other = TopoDS::Face(it.Value());
+      if (other.IsSame(face)) continue;
+      TopLoc_Location loc;
+      const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(other, loc);
+      if (tri.IsNull()) continue;
+      const Handle(Poly_PolygonOnTriangulation) polygon = BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
+      if (polygon.IsNull() || polygon->NbNodes() < 2) continue;
+      for (int i = 1; i <= polygon->NbNodes(); ++i) out.push_back(tri->Node(polygon->Node(i)).Transformed(loc.Transformation()));
+      return out;
+    }
+  }
+  TopoDS_Edge forward = edge;
+  forward.Orientation(TopAbs_FORWARD);
+  BRepAdaptor_Curve curve(forward);
+  GCPnts_TangentialDeflection points(curve, angle, deflection);
+  for (int i = 1; i <= points.NbPoints(); ++i) out.push_back(points.Value(i));
+  return out;
+}
+
+// Triangles (x y z for each corner, facing out) for a flat face. False when it cannot be done here;
+// the mesher then does this face.
+bool triangulateFlatFace(const TopoDS_Face& face, const TopTools_IndexedMapOfShape& edges,
+                         const TopTools_IndexedDataMapOfShapeListOfShape& edgeFaces, std::vector<std::vector<gp_Pnt>>& known,
+                         double deflection, double angle, std::vector<double>* raw) {
+  BRepAdaptor_Surface surface(face, false);
+  if (surface.GetType() != GeomAbs_Plane) return false;
+  const gp_Ax3 frame = surface.Plane().Position();
+  const gp_Pnt origin = frame.Location();
+  const gp_Vec xd(frame.XDirection());
+  const gp_Vec yd(frame.YDirection());
+  std::vector<gp_Pnt> points;
+  std::vector<std::vector<polysweep::Pt>> loops;
+  std::vector<std::vector<int>> loopIndex;
+  for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+    std::vector<std::vector<gp_Pnt>> pieces;
+    for (BRepTools_WireExplorer e(TopoDS::Wire(w.Current()), face); e.More(); e.Next()) {
+      const TopoDS_Edge& edge = e.Current();
+      if (BRep_Tool::Degenerated(edge) || edge.Orientation() == TopAbs_INTERNAL || edge.Orientation() == TopAbs_EXTERNAL) continue;
+      pieces.push_back(edgePoints(edge, face, edges, edgeFaces, known, deflection, angle));
+    }
+    if (pieces.empty()) continue;
+    // Chain the edges end to start, turning each round where needed.
+    if (pieces.size() > 1) {
+      const std::vector<gp_Pnt>& second = pieces[1];
+      const double keep = std::min(pieces[0].back().Distance(second.front()), pieces[0].back().Distance(second.back()));
+      const double turn = std::min(pieces[0].front().Distance(second.front()), pieces[0].front().Distance(second.back()));
+      if (turn < keep) std::reverse(pieces[0].begin(), pieces[0].end());
+    }
+    std::vector<gp_Pnt> loop(pieces[0]);
+    for (size_t i = 1; i < pieces.size(); ++i) {
+      std::vector<gp_Pnt>& piece = pieces[i];
+      if (piece.empty()) continue;
+      if (loop.back().Distance(piece.back()) < loop.back().Distance(piece.front())) std::reverse(piece.begin(), piece.end());
+      loop.insert(loop.end(), piece.begin() + 1, piece.end());
+    }
+    if (loop.size() > 1 && loop.front().Distance(loop.back()) <= 1e-7 * (1.0 + gp_Vec(origin, loop.front()).Magnitude())) loop.pop_back();
+    else if (loop.size() > 1) return false;  // an outline that does not close
+    if (loop.size() < 3) continue;
+    loops.push_back({});
+    loopIndex.push_back({});
+    for (const gp_Pnt& p : loop) {
+      const gp_Vec d(origin, p);
+      loops.back().push_back({d.Dot(xd), d.Dot(yd)});
+      loopIndex.back().push_back(static_cast<int>(points.size()));
+      points.push_back(p);
+    }
+  }
+  if (loops.empty()) return false;
+  // The biggest outline anticlockwise first, the holes clockwise after it.
+  auto area = [](const std::vector<polysweep::Pt>& r) {
+    double a = 0;
+    for (size_t i = 0, j = r.size() - 1; i < r.size(); j = i++) a += r[j].x * r[i].y - r[i].x * r[j].y;
+    return a * 0.5;
+  };
+  size_t outer = 0;
+  for (size_t i = 1; i < loops.size(); ++i)
+    if (std::abs(area(loops[i])) > std::abs(area(loops[outer]))) outer = i;
+  std::swap(loops[0], loops[outer]);
+  std::swap(loopIndex[0], loopIndex[outer]);
+  double want = 0;
+  for (size_t i = 0; i < loops.size(); ++i) {
+    if ((area(loops[i]) > 0) != (i == 0)) {
+      std::reverse(loops[i].begin(), loops[i].end());
+      std::reverse(loopIndex[i].begin(), loopIndex[i].end());
+    }
+    want += area(loops[i]);
+  }
+  std::vector<int> index;
+  std::vector<polysweep::Pt> flat;
+  for (size_t i = 0; i < loops.size(); ++i) {
+    index.insert(index.end(), loopIndex[i].begin(), loopIndex[i].end());
+    flat.insert(flat.end(), loops[i].begin(), loops[i].end());
+  }
+  std::vector<int> triangles;
+  // The sweep is checked: every triangle the right way round, and together exactly the face.
+  bool good = polysweep::triangulate(loops, &triangles) && !triangles.empty();
+  if (good) {
+    double got = 0;
+    for (size_t k = 0; k + 2 < triangles.size(); k += 3) {
+      const polysweep::Pt& a = flat[static_cast<size_t>(triangles[k])];
+      const polysweep::Pt& b = flat[static_cast<size_t>(triangles[k + 1])];
+      const polysweep::Pt& c = flat[static_cast<size_t>(triangles[k + 2])];
+      const double t = 0.5 * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      if (t < -1e-12 * (std::abs(want) + 1.0)) good = false;
+      got += t;
+    }
+    good = good && std::abs(got - want) <= 1e-6 * std::abs(want) + 1e-12;
+    for (int& t : triangles) t = index[static_cast<size_t>(t)];
+  }
+  if (!good) {  // Manifold's triangulator: slower with many holes, but forgiving
+    manifold::PolygonsIdx polygons;
+    for (size_t i = 0; i < loops.size(); ++i) {
+      polygons.push_back({});
+      for (size_t k = 0; k < loops[i].size(); ++k)
+        polygons.back().push_back({manifold::vec2(loops[i][k].x, loops[i][k].y), loopIndex[i][k]});
+    }
+    try {
+      triangles.clear();
+      for (const manifold::ivec3& t : manifold::TriangulateIdx(polygons)) triangles.insert(triangles.end(), {t[0], t[1], t[2]});
+    } catch (...) {
+      return false;
+    }
+    if (triangles.empty()) return false;
+  }
+  // Anticlockwise in the plane's X and Y faces along X x Y; a reversed face faces the other way.
+  const bool flip = face.Orientation() == TopAbs_REVERSED;
+  for (size_t k = 0; k + 2 < triangles.size(); k += 3) {
+    const int corners[3] = {triangles[k], flip ? triangles[k + 2] : triangles[k + 1], flip ? triangles[k + 1] : triangles[k + 2]};
+    for (int c : corners) {
+      const gp_Pnt& p = points[static_cast<size_t>(c)];
+      raw->insert(raw->end(), {p.X(), p.Y(), p.Z()});
+    }
+  }
+  return true;
+}
+
+void meshSolid(const TopoDS_Shape& shape, double deflection, double angle, std::vector<double>* raw) {
+  BRep_Builder builder;
+  TopoDS_Compound curved;
+  builder.MakeCompound(curved);
+  std::vector<TopoDS_Face> flat;
+  for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(e.Current());
+    if (BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Plane) flat.push_back(face);
+    else builder.Add(curved, face);
+  }
+  BRepMesh_IncrementalMesh mesher(curved, deflection, false, angle, true);
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  std::vector<std::vector<gp_Pnt>> known(static_cast<size_t>(edges.Extent()) + 1);
+  TopTools_IndexedMapOfShape meshed;  // faces whose triangles are already in raw
+  for (const TopoDS_Face& face : flat) {
+    if (triangulateFlatFace(face, edges, edgeFaces, known, deflection, angle, raw)) meshed.Add(face);
+    else BRepMesh_IncrementalMesh(face, deflection, false, angle, false);
+  }
+  for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(e.Current());
+    if (meshed.Contains(face)) continue;
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+    if (tri.IsNull()) continue;
+    const bool reversed = face.Orientation() == TopAbs_REVERSED;
+    for (int t = 1; t <= tri->NbTriangles(); ++t) {
+      int a, b, c;
+      tri->Triangle(t).Get(a, b, c);
+      if (reversed) std::swap(b, c);
+      for (int v : {a, b, c}) {
+        const gp_Pnt p = tri->Node(v).Transformed(loc.Transformation());
+        raw->insert(raw->end(), {p.X(), p.Y(), p.Z()});
+      }
+    }
+  }
+}
+
 }  // namespace
 
 bool readStep(const QString& path, std::vector<ImportedPart>* out, QString* error) {
@@ -2499,29 +2700,13 @@ bool readStep(const QString& path, std::vector<ImportedPart>* out, QString* erro
       box.Get(x0, y0, z0, x1, y1, z1);
       const double diagonal = std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0));
       // Fine enough to print: a hundredth of a millimetre on small parts, a little more on big ones.
-      BRepMesh_IncrementalMesh mesher(shape, std::clamp(diagonal * 2e-4, 0.005, 0.1), false, 0.2, true);
       ImportedPart part;
       part.name = parts[i].name;
       part.color = parts[i].color;
       part.hasColor = parts[i].hasColor;
       part.index = static_cast<int>(i);
       std::vector<double> raw;
-      for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
-        const TopoDS_Face& face = TopoDS::Face(e.Current());
-        TopLoc_Location loc;
-        const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
-        if (tri.IsNull()) continue;
-        const bool reversed = face.Orientation() == TopAbs_REVERSED;
-        for (int t = 1; t <= tri->NbTriangles(); ++t) {
-          int a, b, c;
-          tri->Triangle(t).Get(a, b, c);
-          if (reversed) std::swap(b, c);
-          for (int v : {a, b, c}) {
-            const gp_Pnt p = tri->Node(v).Transformed(loc.Transformation());
-            raw.insert(raw.end(), {p.X(), p.Y(), p.Z()});
-          }
-        }
-      }
+      meshSolid(shape, std::clamp(diagonal * 2e-4, 0.005, 0.1), 0.2, &raw);
       if (raw.empty()) continue;
       double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
       for (size_t k = 0; k + 2 < raw.size(); k += 3)

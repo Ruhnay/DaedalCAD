@@ -397,6 +397,11 @@ if(DAEDALCAD_FILLET_TESTS)
   target_link_libraries(rename_test PRIVATE Qt6::Core)
   add_test(NAME rename COMMAND rename_test)
 
+  # The sweep triangulator for flat faces of STEP imports.
+  add_executable(polysweep_test test/polysweep_test.cpp)
+  target_include_directories(polysweep_test PRIVATE src)
+  add_test(NAME polysweep COMMAND polysweep_test)
+
   # Tracing pictures into 2D outlines.
   add_executable(imagetrace_test test/imagetrace_test.cpp src/shape2d.cpp src/imagetrace.cpp)
   target_include_directories(imagetrace_test PRIVATE src)
