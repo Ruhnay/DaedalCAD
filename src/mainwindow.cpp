@@ -4484,6 +4484,10 @@ void MainWindow::refreshTree() {
   }
   rememberTopIds();
   loading = true;
+  // Selecting rows one by one makes the tree go over everything already selected each time: with
+  // a STEP import's thousands of parts that took seconds. Quiet while building, then one repaint.
+  QItemSelectionModel* picks = tree->selectionModel();
+  const QSignalBlocker quietPicks(picks);
   tree->clear();
   const QColor lockedText(QStringLiteral("#626b77"));
   std::function<void(const QString&, QTreeWidgetItem*)> walk = [&](const QString& parent, QTreeWidgetItem* parentItem) {
@@ -4560,6 +4564,7 @@ void MainWindow::refreshTree() {
   }
   tree->expandAll();
   styleTreeRows();
+  tree->viewport()->update();
   loading = false;
 }
 
