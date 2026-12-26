@@ -6167,16 +6167,27 @@ void MainWindow::showHelp() {
        "becomes the next version. As the author, use Publish a local project, Publish new version, Edit details and Delete from public.<br><br>"
        "Nothing is sent until you press a button. Turn off \"Enable CloudSync\" to stop the start-up check."},
   };
+  // A window of its own, not a dialog that blocks: the app stays usable while it is open, and it can
+  // sit beside the main window or on another screen. Asking for help again brings it to the front.
+  if (helpWindow) {
+    if (helpWindow->isMinimized()) helpWindow->showNormal();
+    helpWindow->show();
+    helpWindow->raise();
+    helpWindow->activateWindow();
+    return;
+  }
   const QString folder = resourcePath(QStringLiteral("help"));
 
-  QDialog help(this);
-  help.setWindowTitle(QStringLiteral("DaedalCAD Help"));
-  help.resize(1020, 700);
-  auto* layout = new QHBoxLayout(&help);
-  auto* pages = new QListWidget(&help);
+  auto* help = new QWidget(this, Qt::Window);
+  helpWindow = help;
+  help->setAttribute(Qt::WA_DeleteOnClose);
+  help->setWindowTitle(QStringLiteral("DaedalCAD Help"));
+  help->resize(1020, 700);
+  auto* layout = new QHBoxLayout(help);
+  auto* pages = new QListWidget(help);
   pages->setFixedWidth(190);
   for (const Topic& topic : topics) pages->addItem(QString::fromUtf8(topic.title));
-  auto* scroll = new QScrollArea(&help);
+  auto* scroll = new QScrollArea(help);
   scroll->setWidgetResizable(true);
   scroll->setFrameShape(QFrame::NoFrame);
   auto* page = new QWidget(scroll);
@@ -6200,7 +6211,7 @@ void MainWindow::showHelp() {
   pageLayout->addStretch(1);
   pageLayout->addWidget(note);
   scroll->setWidget(page);
-  auto show = [&, folder](int row) {
+  auto show = [=](int row) {
     if (row < 0 || row >= static_cast<int>(std::size(topics))) return;
     const Topic& topic = topics[row];
     const QString key = QString::fromUtf8(topic.key);
@@ -6213,8 +6224,8 @@ void MainWindow::showHelp() {
     }
     if (!image.isNull()) {
       // Fit the page width (the scroll area is not laid out yet the first time a page shows).
-      const int maxWidth = std::max(320, help.width() - pages->width() - 90);
-      const qreal ratio = help.devicePixelRatioF();
+      const int maxWidth = std::max(320, help->width() - pages->width() - 90);
+      const qreal ratio = help->devicePixelRatioF();
       // Fit the width, and keep the picture short enough that the text below stays in view.
       const QSize box(static_cast<int>(maxWidth * ratio), static_cast<int>(430 * ratio));
       QPixmap shown = image.width() > box.width() || image.height() > box.height()
@@ -6230,11 +6241,11 @@ void MainWindow::showHelp() {
       note->setText(QStringLiteral("Picture for this page: appdata/help/help_%1.png").arg(key));
     }
   };
-  connect(pages, &QListWidget::currentRowChanged, &help, show);
+  connect(pages, &QListWidget::currentRowChanged, help, show);
   layout->addWidget(pages);
   layout->addWidget(scroll, 1);
   pages->setCurrentRow(0);
-  help.exec();
+  help->show();
 }
 
 void MainWindow::showAlignTool() {

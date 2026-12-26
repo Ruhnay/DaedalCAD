@@ -183,6 +183,7 @@ class MainWindow : public QMainWindow {
   void chooseObjectColor();
   void showAlignTool();
   void showHelp();
+  QPointer<QWidget> helpWindow;  // the help window while it is open
   struct AlignEntry {
     QString id;
     QVector3D lo;
