@@ -429,6 +429,57 @@ int main() {
     }
     make("gear", QJsonObject{{"teeth", 8}, {"bore", 0}}, "gear 8 teeth");
   }
+  // Ring gears: a gear inside meshes without touching, and turned off the mesh it would collide.
+  for (double helix : {0.0, 20.0})
+    for (bool herring : {false, true})
+      for (const char* type : {"inside", "both"}) {
+        if (helix == 0 && herring) continue;
+        const std::string label = std::string("ring gear ") + type + " helix " + std::to_string(int(helix)) + (herring ? " herringbone" : "");
+        const auto pieces = make("gear", QJsonObject{{"type", type}, {"mate", true}, {"helix", helix}, {"herringbone", herring}}, label);
+        check(pieces.size() == 2, label + ": ring and gear");
+        if (pieces.size() != 2) continue;
+        apart(pieces, label, 0.0);
+        const auto box = pieces[1].solid.BoundingBox();
+        const manifold::vec3 c((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0);
+        const auto turned = pieces[1].solid.Translate(-c).Rotate(0, 0, 15).Translate(c);
+        check((pieces[0].solid ^ turned).Volume() > 0.5, label + ": teeth interlock");
+        // The inside gear is inside the ring.
+        const auto ring = pieces[0].solid.BoundingBox();
+        check(box.max.x < ring.max.x && box.min.x > ring.min.x, label + ": gear inside the ring");
+      }
+  {
+    // The outside teeth of a two-sided ring mesh with a gear outside it.
+    const auto pieces = make("gear", QJsonObject{{"type", "both"}, {"mate", true}, {"mateSide", "outside"}, {"outerTeeth", 70}}, "ring gear both, outside mate");
+    if (pieces.size() == 2) {
+      apart(pieces, "ring gear both, outside mate", 0.0);
+      const auto box = pieces[1].solid.BoundingBox();
+      const auto ringBox = pieces[0].solid.BoundingBox();
+      const double distance = (box.min.x + box.max.x) / 2 - (ringBox.min.x + ringBox.max.x) / 2;
+      check(std::abs(distance - 82) < 0.01, "ring gear both: the outside mate meshes 82 mm from the centre (got " + std::to_string(distance) + ")");
+      const manifold::vec3 c((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0);
+      check((pieces[0].solid ^ pieces[1].solid.Translate(-c).Rotate(0, 0, 15).Translate(c)).Volume() > 0.5,
+            "ring gear both, outside mate: teeth interlock");
+    }
+    // Mounting holes: each one takes material away; countersunk ones more.
+    const double plain = make("gear", QJsonObject{{"type", "inside"}, {"rim", 10}}, "ring gear plain")[0].solid.Volume();
+    const auto holed = make("gear", QJsonObject{{"type", "inside"}, {"rim", 10}, {"ringHoles", true}, {"ringHoleCount", 6}}, "ring gear 6 holes");
+    const double hole = 3.14159265 * 1.6 * 1.6 * 8;
+    check(std::abs(plain - holed[0].solid.Volume() - 6 * hole) < 0.05 * 6 * hole, "ring gear: six holes through the ring");
+    check(holed[0].solid.Genus() == 7, "ring gear: genus 7 (the ring and six holes), got " + std::to_string(holed[0].solid.Genus()));
+    const auto sunk = make("gear", QJsonObject{{"type", "inside"}, {"rim", 10}, {"ringHoles", true}, {"ringHoleCount", 6}, {"ringHoleSink", true}}, "ring gear countersunk");
+    check(sunk[0].solid.Volume() < holed[0].solid.Volume() - 1, "ring gear: countersinks take more away");
+    // Too narrow for the holes: the ring grows, with a note; a two-sided ring gets more outside teeth.
+    QString note;
+    const auto narrow = gen::build("gear", QJsonObject{{"type", "inside"}, {"rim", 2}, {"ringHoles", true}}, &note);
+    check(!narrow.empty() && note.contains("wide"), "ring gear: a narrow ring grows to fit the holes");
+    note.clear();
+    const auto close = gen::build("gear", QJsonObject{{"type", "both"}, {"outerTeeth", 56}, {"ringHoles", true}}, &note);
+    check(!close.empty() && note.contains("outside got"), "ring gear both: more outside teeth to fit the holes");
+    // A mating gear too big for the ring is left out, with a note.
+    note.clear();
+    const auto big = gen::build("gear", QJsonObject{{"type", "inside"}, {"mate", true}, {"mateTeeth", 47}}, &note);
+    check(big.size() == 1 && note.contains("left out"), "ring gear: a mate too big for the ring is left out");
+  }
 
   // Hinge: one print, two separate leaves.
   for (int knuckles : {3, 5, 6}) {

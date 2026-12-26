@@ -437,20 +437,35 @@ std::vector<Spec> makeSpecs() {
   {
     Spec s{QStringLiteral("gear"), QStringLiteral("Spur gear"), mechanical,
            QStringLiteral("An involute gear, with a second gear that meshes with it if you like. Gears that mesh need "
-                          "the same module."),
+                          "the same module. A ring gear has its teeth on the inside (as around a planetary gear set), "
+                          "or on both sides."),
            {}};
-    s.params = {number("module", "Module", 2, 0.5, 10, 0.25, 2, QString(), "Tooth size: pitch diameter = module x teeth."),
-                integer("teeth", "Teeth", 20, 6, 200),
+    s.params = {choice("type", "Teeth on", {{"outside", "Outside"}, {"inside", "Inside (ring)"}, {"both", "Inside and outside"}},
+                       "outside"),
+                number("module", "Module", 2, 0.5, 10, 0.25, 2, QString(), "Tooth size: pitch diameter = module x teeth."),
+                when(integer("teeth", "Teeth", 20, 6, 200), "type=outside"),
+                when(integer("outerTeeth", "Outside teeth", 64, 12, 400), "type=both"),
+                when(integer("ringTeeth", "Inside teeth", 48, 12, 300, "The teeth on the inside of the ring."), "type!=outside"),
                 number("thickness", "Thickness", 8, 1, 100),
-                number("bore", "Bore diameter", 5, 0, 200, 0.5, 1, " mm", "0 = no hole."),
+                when(number("bore", "Bore diameter", 5, 0, 200, 0.5, 1, " mm", "0 = no hole."), "type=outside"),
+                when(number("rim", "Ring width", 9, 1.5, 100, 0.5, 1, " mm", "Solid ring outside the roots of the inside teeth."),
+                     "type=inside"),
                 number("pressure", "Pressure angle", 20, 14.5, 30, 0.5, 1, QStringLiteral("°")),
                 number("backlash", "Backlash", 0.15, 0, 1, 0.05, 2),
                 number("helix", "Helix angle", 0, 0, 45, 5, 0, QStringLiteral("°"), "0 = straight teeth."),
                 when(toggle("herringbone", "Herringbone", false, "Two opposite helixes: no side push."), "helix!=0"),
+                when(heading(QStringLiteral("Mounting holes")), "type!=outside"),
+                when(toggle("ringHoles", "Mounting holes", false, "Holes through the ring, between the teeth."), "type!=outside"),
+                when(integer("ringHoleCount", "Holes", 6, 2, 36), "type!=outside&ringHoles=1"),
+                when(number("ringHoleDiameter", "Hole diameter", 3.2, 1, 30, 0.1, 1, " mm", "3.2 mm fits M3 screws."),
+                     "type!=outside&ringHoles=1"),
+                when(toggle("ringHoleSink", "Countersunk", false), "type!=outside&ringHoles=1"),
                 heading(QStringLiteral("Mating gear")),
                 toggle("mate", "Mating gear", false),
                 when(integer("mateTeeth", "Teeth", 12, 6, 200), "mate=1"),
                 when(number("mateBore", "Bore diameter", 5, 0, 200, 0.5), "mate=1"),
+                when(choice("mateSide", "Meshes with", {{"inside", "Inside teeth"}, {"outside", "Outside teeth"}}, "inside"),
+                     "mate=1&type=both"),
                 when(choice("layout", "Layout", {{"mesh", "Meshing"}, {"apart", "Apart"}}, "mesh"), "mate=1")};
     all.push_back(s);
   }
@@ -2202,12 +2217,15 @@ std::vector<Piece> buildStandoff(const Values& v, QString*) {
 // ---------------------------------------------------------------------------------------------
 // Gears
 
-SimplePolygon gearOutline(int teeth, double module, double pressureDeg, double backlash) {
+// addendum and dedendum in modules: how far the teeth reach out past the pitch circle and the gaps
+// reach in. The gaps of a ring gear are this outline with the two swapped and the backlash negative.
+SimplePolygon gearOutline(int teeth, double module, double pressureDeg, double backlash, double addendum = 1.0,
+                          double dedendum = 1.25) {
   const double r = module * teeth * 0.5;
   const double alpha = pressureDeg * kPi / 180.0;
   const double rb = r * std::cos(alpha);
-  double ra = r + module;
-  const double rf = std::max(r - 1.25 * module, module * 0.5);
+  double ra = r + addendum * module;
+  const double rf = std::max(r - dedendum * module, module * 0.5);
   auto inv = [](double a) { return std::tan(a) - a; };
   auto phi = [&](double rho) { return rho <= rb ? 0.0 : inv(std::acos(rb / rho)); };
   const double half = kPi / (2.0 * teeth) - backlash / (4.0 * r) + inv(alpha);
@@ -2272,7 +2290,127 @@ Manifold gearSolid(int teeth, double module, double pressure, double backlash, d
   return lower + upper;
 }
 
+// A prism of polys from z = from to z = to whose section turns degPerMm per mm of height, not
+// turned at z = 0. Herringbone: the turn goes back the other way above z = mid.
+Manifold helicalPrism(const Polygons& polys, double from, double to, double degPerMm, bool herringbone, double mid) {
+  auto turned = [&](double degrees) {
+    if (std::abs(degrees) < 1e-9) return polys;
+    return CrossSection(polys).Rotate(degrees).ToPolygons();
+  };
+  auto part = [&](double z0, double z1, double rate, double startTurn) {
+    const double height = z1 - z0;
+    const double twist = rate * height;
+    const int steps = std::max(1, static_cast<int>(std::ceil(std::abs(twist) / 2)));
+    if (std::abs(twist) < 1e-6) return Manifold::Extrude(turned(startTurn), height).Translate(vec3(0, 0, z0));
+    return Manifold::Extrude(turned(startTurn), height, steps, twist).Translate(vec3(0, 0, z0));
+  };
+  if (std::abs(degPerMm) < 1e-9) return part(from, to, 0, 0);
+  if (!herringbone) return part(from, to, degPerMm, degPerMm * from);
+  return part(from, mid, degPerMm, degPerMm * from) + part(mid, to, -degPerMm, degPerMm * mid);
+}
+
+// Ring gears: teeth on the inside (around planet gears), or on both sides; mounting holes through
+// the ring between the teeth if asked for.
+std::vector<Piece> buildRingGear(const Values& v, QString* warning) {
+  const double m = v.num("module");
+  const double th = v.num("thickness");
+  const double pa = v.num("pressure");
+  const double bl = v.num("backlash");
+  const double helix = v.num("helix");
+  const bool herring = v.on("herringbone") && helix > 0.01;
+  const bool both = v.pick("type") == QLatin1String("both");
+  const int zr = v.whole("ringTeeth");
+  const double ringPitch = m * zr * 0.5;
+  const double innerRoot = ringPitch + 1.25 * m;  // how far out the gaps of the inside teeth reach
+  // Holes need room between the inside teeth and the outside of the ring.
+  const bool holes = v.on("ringHoles");
+  int holeCount = v.whole("ringHoleCount");
+  const double holeD = v.num("ringHoleDiameter");
+  const bool sink = holes && v.on("ringHoleSink");
+  const double headD = sink ? holeD * 2.0 : holeD;
+  const double wall = std::max(1.0, 0.5 * m);
+  const double needed = holes ? headD + 2 * wall : wall;  // ring band between the teeth roots
+  int zo = 0;
+  double outerEdge = 0;  // the outside of the solid band: the ring's edge, or the roots of the outside teeth
+  if (both) {
+    zo = v.whole("outerTeeth");
+    const int fewest = static_cast<int>(std::ceil((2 * (innerRoot + needed)) / m + 2.5 - 1e-9));
+    if (zo < fewest) {
+      zo = fewest;
+      note(warning, QStringLiteral("The outside got %1 teeth, to leave room %2 between the inside and outside teeth.")
+                        .arg(zo)
+                        .arg(holes ? QStringLiteral("for the holes") : QStringLiteral("for a solid band")));
+    }
+    outerEdge = m * zo * 0.5 - 1.25 * m;
+  } else {
+    double rim = v.num("rim");
+    if (rim < needed) {
+      rim = needed;
+      note(warning, QStringLiteral("The ring was made %1 mm wide, to fit the holes.").arg(rim, 0, 'f', 1));
+    }
+    outerEdge = innerRoot + rim;
+  }
+  const double degPerMm = helix > 0.01 ? std::tan(helix * kPi / 180.0) * 180.0 / kPi : 0;
+  Manifold ring;
+  if (both)
+    ring = helicalPrism(CrossSection(gearOutline(zo, m, pa, bl)).ToPolygons(), 0, th, degPerMm / (m * zo * 0.5), herring, th * 0.5);
+  else
+    ring = Manifold::Extrude(CrossSection(circle(outerEdge, circleSegments(outerEdge))).ToPolygons(), th);
+  // The inside teeth: the gaps are the outline of an outside gear with tips and roots swapped, a
+  // little wider (backlash). Taller than the ring, so no faces lie in its top and bottom.
+  const Polygons gaps = CrossSection(gearOutline(zr, m, pa, -bl, 1.25, 1.0)).ToPolygons();
+  ring -= helicalPrism(gaps, -1, th + 1, degPerMm / ringPitch, herring, th * 0.5);
+  if (holes) {
+    const double at = (innerRoot + outerEdge) * 0.5;
+    const int fits = static_cast<int>(std::floor(kPi / std::asin(std::min(1.0, (headD + 1.0) / (2 * at)))));
+    if (holeCount > fits) {
+      holeCount = std::max(1, fits);
+      note(warning, QStringLiteral("Only %1 holes fit around the ring.").arg(holeCount));
+    }
+    const double r = holeD * 0.5;
+    Manifold cutters;
+    for (int k = 0; k < holeCount; ++k) {
+      const double a = 2 * kPi * (k + 0.5) / holeCount;
+      Manifold hole = Manifold::Cylinder(th + 2, r, r, circleSegments(r)).Translate(vec3(0, 0, -1));
+      if (sink) {
+        const double depth = (headD - holeD) * 0.5;  // a 90 degree countersink at the top
+        hole += Manifold::Cylinder(depth + 1, r, headD * 0.5 + 1, circleSegments(headD * 0.5)).Translate(vec3(0, 0, th - depth));
+      }
+      cutters += hole.Translate(vec3(at * std::cos(a), at * std::sin(a), 0));
+    }
+    ring -= cutters;
+  }
+  std::vector<Piece> pieces;
+  pieces.push_back({QStringLiteral("Ring gear"), ring});
+  if (!v.on("mate")) return pieces;
+  const int zp = v.whole("mateTeeth");
+  const double outside = both ? m * zo * 0.5 + m : outerEdge;
+  if (both && v.pick("mateSide") == QLatin1String("outside")) {
+    // As two outside gears: the mate turned so a gap faces the ring's tooth at +X, its helix the other hand.
+    const Manifold mate = gearSolid(zp, m, pa, bl, th, v.num("mateBore"), helix, herring, 180.0 - 180.0 / zp, true, warning);
+    const double distance = m * (zo + zp) * 0.5;
+    const bool apart = v.pick("layout") == QLatin1String("apart");
+    pieces.push_back({QStringLiteral("Mating gear"), mate.Translate(vec3(distance + (apart ? m * 3 : 0), 0, 0))});
+    return pieces;
+  }
+  if (zp > zr - 2) {
+    note(warning, QStringLiteral("The mating gear needs fewer teeth than the ring to fit inside it; it was left out."));
+    return pieces;
+  }
+  if (zr - zp < 10)
+    note(warning, QStringLiteral("With fewer than 10 teeth between the ring and the gear inside it, their tips can catch."));
+  // Inside the ring: a tooth of the gear points at +X, into the ring's gap there, and both helixes
+  // have the same hand.
+  const Manifold mate = gearSolid(zp, m, pa, bl, th, v.num("mateBore"), helix, herring, 0, false, warning);
+  if (v.pick("layout") == QLatin1String("apart"))
+    pieces.push_back({QStringLiteral("Mating gear"), mate.Translate(vec3(outside + m * zp * 0.5 + m * 4, 0, 0))});
+  else
+    pieces.push_back({QStringLiteral("Mating gear"), mate.Translate(vec3(m * (zr - zp) * 0.5, 0, 0))});
+  return pieces;
+}
+
 std::vector<Piece> buildGear(const Values& v, QString* warning) {
+  if (v.pick("type") == QLatin1String("inside") || v.pick("type") == QLatin1String("both")) return buildRingGear(v, warning);
   const double m = v.num("module");
   const int z1 = v.whole("teeth");
   const double th = v.num("thickness");
