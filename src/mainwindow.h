@@ -85,7 +85,7 @@ class MainWindow : public QMainWindow {
   bool installProjectZip(const QString& path, const QString& forcedName, bool openAfter, bool askOverwrite, QString* error);
   void openCloudSync();
   CloudSyncHooks cloudSyncHooks();
-  bool saveDocument();
+  bool saveDocument(bool asNew = false);
   void openProjectsFolder();
   void openDocument();
   bool loadProjectFile(const QString& path);

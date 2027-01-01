@@ -4370,6 +4370,7 @@ void MainWindow::buildUi() {
   refreshRecentMenu();
   file->addAction(QStringLiteral("Recent projects…"), this, [this] { offerRecentProjects(true); });
   file->addAction("Save…", QKeySequence::Save, this, [this] { saveDocument(); });
+  file->addAction(QStringLiteral("Save as…"), QKeySequence(QStringLiteral("Ctrl+Shift+S")), this, [this] { saveDocument(true); });
   auto addExportFormats = [this](QMenu* menu, bool selected) {
     menu->addAction(QStringLiteral("STL"), this, [this, selected] { exportMesh(selected, QStringLiteral("stl")); });
     menu->addAction(QStringLiteral("OBJ"), this, [this, selected] { exportMesh(selected, QStringLiteral("obj")); });
@@ -4982,7 +4983,8 @@ void MainWindow::buildCommands() {
   // The menus.
   const QHash<QString, QString> menuKeys = {
       {QStringLiteral("New"), QStringLiteral("Ctrl+N")},  {QStringLiteral("Open…"), QStringLiteral("Ctrl+O")},
-      {QStringLiteral("Save…"), QStringLiteral("Ctrl+S")}, {QStringLiteral("Quit"), QStringLiteral("Ctrl+Q")},
+      {QStringLiteral("Save…"), QStringLiteral("Ctrl+S")}, {QStringLiteral("Save as…"), QStringLiteral("Ctrl+Shift+S")},
+      {QStringLiteral("Quit"), QStringLiteral("Ctrl+Q")},
       {QStringLiteral("Undo"), QStringLiteral("Ctrl+Z")}, {QStringLiteral("Redo"), QStringLiteral("Ctrl+Y")},
       {QStringLiteral("Help"), QStringLiteral("F1")}};
   std::function<void(QMenu*, const QString&)> walkMenu = [&](QMenu* menu, const QString& path) {
@@ -8900,17 +8902,22 @@ bool readStoredZip(const QString& zipPath, std::vector<ZipBlob>* files, QString*
 }
 }  // namespace
 
-bool MainWindow::saveDocument() {
+// asNew (Save as): under a new name, as a project of its own. The copy is the project that is open
+// from then on; the old one stays as it was last saved. Parts and 2D shapes are copied into the new
+// folder; a CloudSync link stays with the old project.
+bool MainWindow::saveDocument(bool asNew) {
   const QString projects = defaultAppdataPath(QStringLiteral("projects"));
   QDir().mkpath(projects);
   QString directory = projectDirectory;
-  if (directory.isEmpty()) {
-    const QString name = sanitizeProjectName(QInputDialog::getText(this, QStringLiteral("Save project"),
-                                                                    QStringLiteral("Project name"), QLineEdit::Normal,
-                                                                    QStringLiteral("Project")));
+  if (directory.isEmpty() || asNew) {
+    const QString current = projectDirectory.isEmpty() ? QString() : QFileInfo(projectDirectory).fileName();
+    const QString suggested = current.isEmpty() ? QStringLiteral("Project") : current + QStringLiteral(" copy");
+    const QString name = sanitizeProjectName(QInputDialog::getText(this, asNew ? QStringLiteral("Save project as") : QStringLiteral("Save project"),
+                                                                    QStringLiteral("Project name"), QLineEdit::Normal, suggested));
     if (name.isEmpty()) return false;
     directory = QDir(projects).absoluteFilePath(name);
-    if (!projectFileIn(directory).isEmpty()) {
+    const bool same = !projectDirectory.isEmpty() && QDir::cleanPath(directory) == QDir::cleanPath(projectDirectory);
+    if (!same && !projectFileIn(directory).isEmpty()) {
       if (QMessageBox::question(this, QStringLiteral("Save project"),
                                 QStringLiteral("“%1” already exists. Overwrite its project file and its copied STL and SVG files?")
                                     .arg(name)) != QMessageBox::Yes)
